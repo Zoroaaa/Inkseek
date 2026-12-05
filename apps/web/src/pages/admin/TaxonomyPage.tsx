@@ -1,6 +1,6 @@
 import { useState } from 'react';
 import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query';
-import { Pencil, Plus, Trash2 } from 'lucide-react';
+import { GripVertical, Pencil, Plus, Trash2 } from 'lucide-react';
 import { api, patchJson, postJson, deleteRequest } from '../../lib/api';
 import { AdminPageHeader, AdminPanel } from '../../components/admin/AdminPage';
 import { Button } from '../../components/ui/Button';
@@ -30,9 +30,11 @@ export function TaxonomyPage() {
   const queryClient = useQueryClient();
   const [categoryModal, setCategoryModal] = useState<{ open: boolean; editing?: CategoryRow }>({ open: false });
   const [tagModal, setTagModal] = useState<{ open: boolean; editing?: TagRow }>({ open: false });
-  const [categoryForm, setCategoryForm] = useState({ name: '', slug: '', description: '', sort: '100' });
+  const [categoryForm, setCategoryForm] = useState({ name: '', slug: '', description: '' });
   const [tagForm, setTagForm] = useState({ name: '', slug: '', kind: 'tag' });
   const [merge, setMerge] = useState({ sourceId: '', targetId: '' });
+  const [dragId, setDragId] = useState<string | null>(null);
+  const [dragOverId, setDragOverId] = useState<string | null>(null);
 
   const categories = useQuery({
     queryKey: ['admin', 'categories'],
@@ -50,12 +52,12 @@ export function TaxonomyPage() {
       const body = {
         name: categoryForm.name,
         slug: categoryForm.slug,
-        description: categoryForm.description || null,
-        sort: Number(categoryForm.sort) || 100
+        description: categoryForm.description || null
       };
-      return categoryModal.editing
-        ? patchJson(`/api/admin/categories/${categoryModal.editing.id}`, body)
-        : postJson('/api/admin/categories', body);
+      if (categoryModal.editing) return patchJson(`/api/admin/categories/${categoryModal.editing.id}`, body);
+      // 新增分类追加到末尾，后续顺序由拖拽调整。
+      const maxSort = (categories.data || []).reduce((max, row) => Math.max(max, row.sort), 0);
+      return postJson('/api/admin/categories', { ...body, sort: maxSort + 10 });
     },
     onSuccess: async () => {
       toast.success('分类已保存');
@@ -64,6 +66,30 @@ export function TaxonomyPage() {
     },
     onError: error => toast.error(error instanceof Error ? error.message : '保存失败')
   });
+
+  const reorder = useMutation({
+    mutationFn: (ids: string[]) => postJson('/api/admin/categories/reorder', { ids }),
+    onError: async error => {
+      toast.error(error instanceof Error ? error.message : '排序保存失败');
+      await refresh();
+    },
+    onSuccess: () => queryClient.invalidateQueries({ queryKey: ['admin'] })
+  });
+
+  function moveCategory(sourceId: string, targetId: string) {
+    const rows = categories.data;
+    if (!rows || sourceId === targetId) return;
+    const from = rows.findIndex(row => row.id === sourceId);
+    const to = rows.findIndex(row => row.id === targetId);
+    if (from < 0 || to < 0) return;
+    const next = [...rows];
+    const [moved] = next.splice(from, 1);
+    if (!moved) return;
+    next.splice(to, 0, moved);
+    const repacked = next.map((row, index) => ({ ...row, sort: (index + 1) * 10 }));
+    queryClient.setQueryData(['admin', 'categories'], repacked);
+    reorder.mutate(repacked.map(row => row.id));
+  }
 
   const deleteCategory = useMutation({
     mutationFn: (id: string) => deleteRequest(`/api/admin/categories/${id}`),
@@ -108,7 +134,7 @@ export function TaxonomyPage() {
   });
 
   function openCreateCategory() {
-    setCategoryForm({ name: '', slug: '', description: '', sort: '100' });
+    setCategoryForm({ name: '', slug: '', description: '' });
     setCategoryModal({ open: true });
   }
 
@@ -116,8 +142,7 @@ export function TaxonomyPage() {
     setCategoryForm({
       name: row.name,
       slug: row.slug,
-      description: row.description || '',
-      sort: String(row.sort)
+      description: row.description || ''
     });
     setCategoryModal({ open: true, editing: row });
   }
@@ -142,15 +167,46 @@ export function TaxonomyPage() {
       <div className="grid gap-4 lg:grid-cols-2">
         <AdminPanel
           title="分类"
-          description="一级分类即可，后续可扩展树形结构"
+          description="拖动左侧手柄可调整顺序，前台按此顺序展示"
           actions={<Button size="sm" onClick={openCreateCategory}><Plus className="h-3.5 w-3.5" /> 新建</Button>}
         >
           <div className="space-y-1.5">
             {categories.data?.map(row => (
-              <div key={row.id} className="flex items-center justify-between gap-3 rounded-lg bg-white/45 px-3 py-2 text-sm">
-                <div className="min-w-0">
-                  <p className="font-medium text-ink-900">{row.name}</p>
-                  <p className="text-[10px] text-ink-300">/{row.slug} · {row.book_count || 0} 本</p>
+              <div
+                key={row.id}
+                draggable
+                onDragStart={event => {
+                  setDragId(row.id);
+                  event.dataTransfer.effectAllowed = 'move';
+                  event.dataTransfer.setData('text/plain', row.id);
+                }}
+                onDragEnd={() => {
+                  setDragId(null);
+                  setDragOverId(null);
+                }}
+                onDragOver={event => {
+                  event.preventDefault();
+                  event.dataTransfer.dropEffect = 'move';
+                  if (dragOverId !== row.id) setDragOverId(row.id);
+                }}
+                onDragLeave={() => setDragOverId(current => (current === row.id ? null : current))}
+                onDrop={event => {
+                  event.preventDefault();
+                  const source = dragId || event.dataTransfer.getData('text/plain');
+                  if (source) moveCategory(source, row.id);
+                  setDragId(null);
+                  setDragOverId(null);
+                }}
+                className={`flex items-center justify-between gap-3 rounded-lg bg-white/45 px-3 py-2 text-sm transition ${
+                  dragId === row.id ? 'opacity-50' : ''
+                } ${dragOverId === row.id && dragId && dragId !== row.id ? 'ring-2 ring-vermilion/40' : ''}`}
+              >
+                <div className="flex min-w-0 items-center gap-2">
+                  <GripVertical className="h-3.5 w-3.5 shrink-0 cursor-grab text-ink-300" />
+                  <div className="min-w-0">
+                    <p className="font-medium text-ink-900">{row.name}</p>
+                    <p className="text-[10px] text-ink-300">/{row.slug} · {row.book_count || 0} 本</p>
+                  </div>
                 </div>
                 <div className="flex shrink-0 gap-1">
                   <button type="button" className="btn-icon h-7 w-7" onClick={() => openEditCategory(row)} title="编辑">
@@ -244,9 +300,6 @@ export function TaxonomyPage() {
           </Field>
           <Field label="描述">
             <Textarea rows={3} value={categoryForm.description} onChange={event => setCategoryForm({ ...categoryForm, description: event.target.value })} />
-          </Field>
-          <Field label="排序">
-            <Input type="number" value={categoryForm.sort} onChange={event => setCategoryForm({ ...categoryForm, sort: event.target.value })} />
           </Field>
         </div>
       </Modal>

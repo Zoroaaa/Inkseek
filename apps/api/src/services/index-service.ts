@@ -14,8 +14,7 @@ export async function indexBook(env: Env, bookId: string): Promise<void> {
     aliases,
     author: row.author_name || '',
     tags,
-    description: row.description || '',
-    writingStyle: `${row.writing_style || ''} ${row.writing_styles || ''}`
+    description: row.description || ''
   });
   await upsertBookSearch(env.DB, bookId, tokens);
 }
@@ -46,8 +45,7 @@ export async function processIndexJob(
       aliases,
       author: row.author_name || '',
       tags,
-      description: row.description || '',
-      writingStyle: `${row.writing_style || ''} ${row.writing_styles || ''}`
+      description: row.description || ''
     });
     await upsertBookSearch(env.DB, row.id, tokens);
   }

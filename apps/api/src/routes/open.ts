@@ -91,16 +91,12 @@ function toNovel(env: AppEnv['Bindings'], row: BookRow, allowDownload: boolean) 
     size: formatFileSize(row.file_size),
     year,
     category: row.category_name || '小说',
-    writingStyle: row.writing_style || undefined,
-    writingStyles: row.writing_styles
-      ? row.writing_styles.split(',').map(style => style.trim()).filter(Boolean)
-      : row.writing_style
-        ? [row.writing_style]
-        : [],
     source: '墨寻 Inkseek',
     detailUrl: `${env.SITE_URL}/book/${row.id}`,
     siteUrl: `${env.SITE_URL}/book/${row.id}`,
     updatedAt: row.updated_at,
+    firstPublishedAt: row.first_published_at,
+    completedAt: row.completed_at,
     ...(allowDownload ? { downloadUrl: `${env.SITE_URL}/api/books/${row.id}/download` } : {})
   };
 }
@@ -109,16 +105,11 @@ openRoutes.get('/search', async c => {
   const keyword = (c.req.query('q') || '').slice(0, 100);
   const page = parseIntParam(c.req.query('page'), 1, 1, 1_000_000);
   const pageSize = parseIntParam(c.req.query('pageSize'), 20, 1, 50);
-  const style = (c.req.query('style') || '').slice(0, 20);
   if (!keyword) throw new AppError('BAD_REQUEST', '缺少搜索关键词 q');
   const settings = await getSettings(c.env.DB);
   const mode = settings.search_mode === 'like' ? 'like' : 'fts';
   const [result, allowDownload] = await Promise.all([
-    searchBooks(
-      c.env.DB,
-      { q: keyword, page, pageSize, sort: 'relevance', ...(style ? { style } : {}) },
-      mode
-    ),
+    searchBooks(c.env.DB, { q: keyword, page, pageSize, sort: 'relevance' }, mode),
     downloadEnabled(c.env)
   ]);
   const novels = result.rows.map(row => toNovel(c.env, row, allowDownload));

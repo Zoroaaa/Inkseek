@@ -6,6 +6,7 @@ import {
   bookUpdateSchema,
   categorySchema,
   mergeSchema,
+  reorderCategoriesSchema,
   settingsSchema,
   storageSourceSchema,
   storageSourceUpdateSchema,
@@ -34,6 +35,7 @@ import {
   listCategories,
   listTags,
   mergeTags,
+  reorderCategories,
   updateCategory,
   updateTag
 } from '../repositories/taxonomy';
@@ -462,6 +464,18 @@ adminRoutes.post('/sources/:id/scan', async c => {
 
 adminRoutes.get('/categories', async c => ok(c, await listCategories(c.env.DB, false)));
 
+adminRoutes.post('/categories/reorder', async c => {
+  const input = await parseJsonBody(c, reorderCategoriesSchema);
+  await reorderCategories(c.env.DB, input.ids);
+  await logAudit(c.env.DB, {
+    actorId: actor(c),
+    action: 'category.reorder',
+    targetType: 'category',
+    detail: { ids: input.ids }
+  });
+  return ok(c, { reordered: input.ids.length });
+});
+
 adminRoutes.post('/categories', async c => {
   const input = await parseJsonBody(c, categorySchema);
   const category = await createCategory(c.env.DB, input);
@@ -694,7 +708,7 @@ adminRoutes.put('/settings', async c => {
   if (input.ai_temperature !== undefined) patch.ai_temperature = String(input.ai_temperature);
   if (input.ai_filename_max_tokens !== undefined) patch.ai_filename_max_tokens = String(input.ai_filename_max_tokens);
   if (input.ai_classify_max_tokens !== undefined) patch.ai_classify_max_tokens = String(input.ai_classify_max_tokens);
-  if (input.writing_styles !== undefined) patch.writing_styles = input.writing_styles;
+  if (input.ai_tag_vocabulary !== undefined) patch.ai_tag_vocabulary = input.ai_tag_vocabulary;
   if (input.max_upload_txt_mb !== undefined) patch.max_upload_txt_mb = String(input.max_upload_txt_mb);
   if (input.max_upload_epub_mb !== undefined) patch.max_upload_epub_mb = String(input.max_upload_epub_mb);
   if (input.max_upload_other_mb !== undefined) patch.max_upload_other_mb = String(input.max_upload_other_mb);

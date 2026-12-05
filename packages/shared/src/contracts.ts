@@ -15,39 +15,26 @@ export type BookStatus =
 
 export type SerialStatus = 'completed' | 'ongoing' | 'unknown';
 
-/**
- * 文风选项，参考起点中文网标签体系中偏「风格/基调」的标签整理。
- * AI 只能从这里选择，搜索筛选也使用同一份列表。
- */
-export const WRITING_STYLES = [
-  '热血',
-  '轻松',
-  '搞笑',
-  '快节奏',
-  '日常文',
-  '冷静',
-  '杀伐果断',
-  '脑洞大',
-  '思路清奇',
-  '腹黑',
-  '草根崛起',
-  '爽文',
-  '群像',
-  '吐槽',
-  '治愈',
-  '智商在线',
-  '其他'
+/** AI 生成标签的固定范围；可信源返回的标签不受此限制。 */
+export const AI_TAG_VOCABULARY = [
+  '豪门', '孤儿', '盗贼', '特工', '黑客', '明星', '特种兵', '杀手', '老师', '学生',
+  '胖子', '宠物', '蜀山', '魔王附体', 'LOL', '废材流', '护短', '卡片', '手游', '法师',
+  '医生', '感情', '鉴宝', '亡灵', '职场', '吸血鬼', '龙', '西游', '鬼怪', '阵法',
+  '魔兽', '勇猛', '玄学', '群穿', '丹药', '练功流', '召唤流', '恶搞', '爆笑', '轻松',
+  '冷酷', '腹黑', '阳光', '狡猾', '机智', '猥琐', '嚣张', '淡定', '僵尸', '丧尸',
+  '盗墓', '随身流', '软饭流', '无敌文', '异兽流', '系统流', '洪荒流', '学院流', '位面', '铁血',
+  '励志', '坚毅', '变身', '强者回归', '赚钱', '争霸流', '种田文', '宅男', '无限流', '技术流',
+  '凡人流', '热血', '重生', '穿越'
 ] as const;
-export type WritingStyle = (typeof WRITING_STYLES)[number];
 
-/** 解析设置里的文风清单；留空或非法时回落到内置起点口径清单。 */
-export function parseWritingStyles(value?: string | null): string[] {
+/** 解析设置里的 AI 标签清单；留空或非法时回落到内置清单。 */
+export function parseTagVocabulary(value?: string | null): string[] {
   const list = (value || '')
     .split(/[,，]/)
     .map(item => item.trim())
     .filter(Boolean);
   const unique = [...new Set(list)];
-  return unique.length ? unique : [...WRITING_STYLES];
+  return unique.length ? unique : [...AI_TAG_VOCABULARY];
 }
 
 export type FileFormat = 'txt' | 'epub' | 'other';
@@ -64,9 +51,8 @@ export interface BookSummary {
   wordCount: number;
   chapterCount: number;
   serialStatus: SerialStatus;
-  writingStyle: string | null;
-  writingStyles: string[];
-  writingStyleSource?: string | null;
+  firstPublishedAt: number | null;
+  completedAt: number | null;
   categoryId: string | null;
   categoryName: string | null;
   rating: number | null;
@@ -214,8 +200,6 @@ export interface OpenNovelItem {
   size: string;
   year: string;
   category: string;
-  writingStyle?: string;
-  writingStyles?: string[];
   source: string;
   detailUrl: string;
   siteUrl: string;

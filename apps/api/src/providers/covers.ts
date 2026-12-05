@@ -132,13 +132,11 @@ export async function downloadCoverToR2(
   if (url.startsWith('http://')) url = url.replace(/^http:/, 'https:');
   try {
     const referer =
-      source === 'douban'
-        ? 'https://book.douban.com/'
-        : source === 'qidian'
-          ? 'https://book.qidian.com/'
-          : source === 'baike'
-            ? 'https://baike.baidu.com/'
-            : undefined;
+      source === 'qidian'
+        ? 'https://book.qidian.com/'
+        : source === 'baike'
+          ? 'https://baike.baidu.com/'
+          : undefined;
     const response = await withThrottle(env, url, COVER_THROTTLE, () =>
       fetch(url, {
         headers: {

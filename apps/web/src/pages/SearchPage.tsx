@@ -2,7 +2,7 @@ import { useMemo } from 'react';
 import { useQuery } from '@tanstack/react-query';
 import { useSearchParams } from 'react-router-dom';
 import { SlidersHorizontal } from 'lucide-react';
-import { WRITING_STYLES, type CategoryItem, type SearchResult } from '@inkseek/shared';
+import type { CategoryItem, SearchResult } from '@inkseek/shared';
 import { api } from '../lib/api';
 import { SearchBar } from '../components/search/SearchBar';
 import { BookListItem } from '../components/books/BookCard';
@@ -16,11 +16,10 @@ export function SearchPage() {
   const page = Math.max(1, Number(params.get('page') || 1));
   const category = params.get('category') || '';
   const status = params.get('status') || '';
-  const style = params.get('style') || '';
   const sort = params.get('sort') || 'relevance';
 
   const search = useQuery({
-    queryKey: ['search', q, page, category, status, style, sort],
+    queryKey: ['search', q, page, category, status, sort],
     queryFn: () =>
       api<SearchResult>(
         `/api/search?${new URLSearchParams({
@@ -29,8 +28,7 @@ export function SearchPage() {
           pageSize: '20',
           sort,
           ...(category ? { category } : {}),
-          ...(status ? { status } : {}),
-          ...(style ? { style } : {})
+          ...(status ? { status } : {})
         }).toString()}`
       )
   });
@@ -40,13 +38,6 @@ export function SearchPage() {
     queryFn: () => api<CategoryItem[]>('/api/categories'),
     staleTime: 300_000
   });
-
-  const site = useQuery({
-    queryKey: ['site'],
-    queryFn: () => api<{ writingStyles?: string[] }>('/api/site'),
-    staleTime: 300_000
-  });
-  const writingStyles = site.data?.writingStyles?.length ? site.data.writingStyles : WRITING_STYLES;
 
   const activeCategory = useMemo(
     () => categories.data?.find(item => item.slug === category),
@@ -106,14 +97,6 @@ export function SearchPage() {
               <option value="ongoing">连载中</option>
             </select>
 
-            <label className="label">文风</label>
-            <select className="input input-sm mb-3" value={style} onChange={event => update('style', event.target.value)}>
-              <option value="">全部文风</option>
-              {writingStyles.map(item => (
-                <option key={item} value={item}>{item}</option>
-              ))}
-            </select>
-
             <label className="label">排序</label>
             <select className="input input-sm" value={sort} onChange={event => update('sort', event.target.value)}>
               <option value="relevance">相关度</option>
@@ -122,7 +105,7 @@ export function SearchPage() {
               <option value="words">字数最多</option>
             </select>
 
-            {(category || status || style || sort !== 'relevance') && (
+            {(category || status || sort !== 'relevance') && (
               <button
                 type="button"
                 onClick={() => setParams(q ? { q } : {})}

@@ -69,7 +69,7 @@ async function withPage<T>(
   }
 }
 
-/** 渲染 HTML 页面（起点/百科/豆瓣等被 JS 探针拦截的页面）。 */
+/** 渲染 HTML 页面（起点/百科等被 JS 探针拦截的页面）。 */
 export async function renderHtml(env: Env, url: string, options: RenderOptions = {}): Promise<string> {
   return withPage(env, url, options, async page => {
     let html = await page.content();
@@ -83,7 +83,7 @@ export async function renderHtml(env: Env, url: string, options: RenderOptions =
   });
 }
 
-/** 渲染 JSON/纯文本接口（如豆瓣联想词），返回页面可见文本。 */
+/** 渲染 JSON/纯文本接口，返回页面可见文本。 */
 export async function renderText(env: Env, url: string, options: RenderOptions = {}): Promise<string> {
   return withPage(env, url, options, async page => {
     const text = await page.evaluate(() => document.body.innerText);

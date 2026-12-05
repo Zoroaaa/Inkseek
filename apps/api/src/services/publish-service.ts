@@ -19,7 +19,6 @@ import { enqueueEnrich, enqueueIndex, enqueueJob, enqueueParse } from './jobs';
 import { clearDerived, readManifest } from '../pipelines/derived';
 import { uploadCoverBytes } from '../providers/covers';
 import { logAudit } from '../repositories/audit';
-import { normalizeStyles } from '../lib/style-mapper';
 
 async function deleteR2Prefix(env: Env, bucket: R2Bucket, prefix: string): Promise<void> {
   let cursor: string | undefined;
@@ -208,14 +207,13 @@ export async function updateBookManually(
     updates.serial_status = input.serialStatus;
     locks.add('serial_status');
   }
-  if (input.writingStyles !== undefined || input.writingStyle !== undefined) {
-    const styles = normalizeStyles(
-      input.writingStyles !== undefined ? input.writingStyles : input.writingStyle ? [input.writingStyle] : []
-    );
-    updates.writing_style = styles[0] || null;
-    updates.writing_styles = styles.length ? styles.join(',') : null;
-    updates.writing_style_source = 'manual';
-    locks.add('writing_style');
+  if (input.firstPublishedAt !== undefined) {
+    updates.first_published_at = input.firstPublishedAt;
+    locks.add('first_published_at');
+  }
+  if (input.completedAt !== undefined) {
+    updates.completed_at = input.completedAt;
+    locks.add('completed_at');
   }
   if (input.rating !== undefined) updates.rating = input.rating;
   if (input.tags !== undefined) locks.add('tags');

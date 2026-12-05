@@ -43,7 +43,6 @@ publicRoutes.get('/search', async c => {
     category: query.category,
     tag: query.tag,
     status: query.status,
-    style: query.style,
     sort: query.sort
   });
   return ok(c, result);

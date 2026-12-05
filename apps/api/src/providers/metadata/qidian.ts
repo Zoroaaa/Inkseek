@@ -294,6 +294,8 @@ export async function searchQidian(env: Env, query: MetadataQuery): Promise<Meta
     tags: parseTags(html),
     rating: null,
     detailUrl,
+    firstPublishedAt: null,
+    completedAt: null,
     confidence: Math.min(0.95, 0.75 + score * 0.2)
   };
 }

@@ -13,10 +13,9 @@ import { runMetadataProviders, parseProviderSetting, type ProviderRun } from '..
 import { downloadCoverToR2, uploadGeneratedCover } from '../providers/covers';
 import { sampleText, stripFootnotes } from '../lib/text';
 import { detectEdition } from '../lib/edition';
-import { parseWritingStyles, normalizeTitleKey } from '@inkseek/shared';
+import { normalizeTitleKey } from '@inkseek/shared';
 import { indexBook } from './index-service';
 import { organizeBookStorage } from './storage-organize-service';
-import { mapStylesFromTags } from '../lib/style-mapper';
 
 async function readSample(env: Env, bookId: string): Promise<string> {
   try {
@@ -44,18 +43,36 @@ function parseEvidence(row: BookRow): { parsed?: { aliases?: string[]; confidenc
   }
 }
 
-/** 可信源优先级：起点 > 豆瓣 > 百度百科；同源再按置信度 */
-const PROVIDER_PRIORITY: Record<string, number> = { qidian: 3, douban: 2, baike: 1 };
-
 function sanitizeTag(value: string): string {
   return stripFootnotes(value).replace(/[\[\]【】]/g, '').replace(/\s+/g, ' ').trim();
 }
 
 function sanitizeTags(values: string[]): string[] {
   return [...new Set(values.map(sanitizeTag))]
-    .filter(tag => tag.length >= 2 && tag.length <= 20)
+    .filter(tag => tag.length >= 1 && tag.length <= 20)
     .slice(0, 10);
 }
+
+/** 可信源题材词到固定分类的别名映射，按 17 个一级分类归类。 */
+const CATEGORY_ALIASES: Record<string, string[]> = {
+  玄幻: ['玄幻', '东方玄幻', '异世大陆', '王朝争霸', '升级流', '无敌流'],
+  奇幻: ['奇幻', '西方奇幻', '魔法', '剑与魔法', '克苏鲁', '蒸汽朋克'],
+  武侠: ['武侠', '传统武侠', '江湖'],
+  仙侠: ['仙侠', '修真', '修仙', '洪荒', '古典仙侠', '幻想修仙'],
+  都市: ['都市', '异能', '娱乐', '职场', '商战'],
+  言情: ['言情', '爱情', '甜宠', '虐恋', '宫斗', '宅斗', '纯爱', '耽美', '百合'],
+  青春: ['青春', '校园', '成长'],
+  现实: ['现实', '社会', '纪实'],
+  军事: ['军事', '战争', '军旅', '谍战'],
+  历史: ['历史', '架空历史', '王朝'],
+  游戏: ['游戏', '电子竞技', '游戏异界', '网游', '电竞'],
+  体育: ['体育', '运动', '竞技'],
+  科幻: ['科幻', '星际', '末世', '未来', '赛博朋克', '太空'],
+  诸天无限: ['诸天', '无限流', '位面', '快穿'],
+  悬疑灵异: ['悬疑', '推理', '灵异', '恐怖', '惊悚', '探案', '盗墓', '鬼怪'],
+  轻小说: ['轻小说', '同人', '二次元'],
+  短篇: ['短篇', '故事集', '短篇集']
+};
 
 function matchCategory(
   candidates: Array<{ id: string; name: string; slug: string }>,
@@ -65,6 +82,22 @@ function matchCategory(
   if (!value) return null;
   const exact = candidates.find(category => category.name === value);
   if (exact) return exact;
+
+  // 可信源常见「东方玄幻、悬疑脑洞、已完结」这类组合词：按词序优先匹配。
+  const tokens = value
+    .split(/[\/、,，·・|]/)
+    .map(item => item.trim())
+    .filter(Boolean);
+  for (const token of tokens) {
+    const tokenExact = candidates.find(category => category.name === token);
+    if (tokenExact) return tokenExact;
+  }
+  for (const token of tokens) {
+    for (const category of candidates) {
+      const aliases = CATEGORY_ALIASES[category.name];
+      if (aliases?.some(alias => token.includes(alias))) return category;
+    }
+  }
   const partial = candidates.find(category => value.includes(category.name) || category.name.includes(value));
   if (partial) return partial;
   return null;
@@ -84,7 +117,6 @@ export async function processEnrichJob(
   const settings = await getSettings(env.DB);
   const categories = await listCategories(env.DB, false);
   const categoryNames = categories.map(category => category.name);
-  const allowedStyles = parseWritingStyles(settings.writing_styles);
   const locks = rowLocks(book);
   const tagsLocked = locks.includes('tags');
   const coverLocked = locks.includes('cover');
@@ -96,13 +128,8 @@ export async function processEnrichJob(
   let authorName = book.author_name || '';
   let description = book.description || '';
   let serialStatus = book.serial_status;
-  let writingStyles = book.writing_styles
-    ? book.writing_styles.split(',').map(style => style.trim()).filter(Boolean)
-    : book.writing_style
-      ? [book.writing_style]
-      : [];
-  let writingStyleSource = book.writing_style_source || (writingStyles.length ? 'ai' : 'none');
-  const styleLocked = locks.includes('writing_style');
+  let firstPublishedAt = book.first_published_at;
+  let completedAt = book.completed_at;
   let authorFromAi = false;
   let aiEdition = '';
   let confidence = book.confidence;
@@ -175,11 +202,7 @@ export async function processEnrichJob(
 
   const results = providerRuns
     .map(run => run.result)
-    .filter((result): result is NonNullable<typeof result> => Boolean(result))
-    .sort(
-      (a, b) =>
-        (PROVIDER_PRIORITY[b.provider] ?? 0) - (PROVIDER_PRIORITY[a.provider] ?? 0) || b.confidence - a.confidence
-    );
+    .filter((result): result is NonNullable<typeof result> => Boolean(result));
 
   const best = results[0] || null;
   const providerAuthor = best?.author || results.find(result => result.author)?.author || '';
@@ -203,22 +226,15 @@ export async function processEnrichJob(
     if (best.detailUrl) metadata.sourceUrl = best.detailUrl;
     if (!categoryLocked) {
       const matched = matchCategory(categories, best.category);
-      // 忽略抓取源的「其他」占位分类，避免覆盖已有/百科分类
-      if (matched && matched.slug !== 'qita') categoryName = matched.name;
+      if (matched) categoryName = matched.name;
     }
-    // 可信源标签排在 AI 标签之前，避免被旧 AI 标签挤掉
-    const tagsFromProvider = tagsLocked ? tags : sanitizeTags([...best.tags, ...tags]);
-    tags = tagsFromProvider;
+    // 可信源标签直接覆盖旧标签；AI 标签不再与可信源标签合并
+    if (!tagsLocked && best.tags.length) {
+      tags = sanitizeTags(best.tags);
+    }
+    if (!locks.includes('first_published_at') && best.firstPublishedAt) firstPublishedAt = best.firstPublishedAt;
+    if (!locks.includes('completed_at') && best.completedAt) completedAt = best.completedAt;
     confidence = Math.max(confidence, best.confidence * 0.9 + 0.05);
-  }
-
-  // 可信源标签优先：起点/豆瓣/百科返回的标签里有明确文风词时直接采用
-  if (!styleLocked) {
-    const trustedStyles = mapStylesFromTags(results.flatMap(result => result.tags), allowedStyles);
-    if (trustedStyles.length) {
-      writingStyles = trustedStyles;
-      writingStyleSource = 'metadata';
-    }
   }
 
   // 3. 封面候选下载（跳过已抓过的来源 URL，最多 3 个源）
@@ -251,8 +267,8 @@ export async function processEnrichJob(
     }
   }
 
-  // 4. AI 分类/简介/文风补齐
-  if (aiEnabled && (!description || tags.length < 2 || !categoryName || (!styleLocked && writingStyles.length === 0))) {
+  // 4. AI 分类/简介/标签补齐（标签只会从配置清单中选择）
+  if (aiEnabled && (!description || tags.length < 2 || !categoryName)) {
     const ai = await classifyBookWithAi(env, {
       bookId: book.id,
       title,
@@ -265,19 +281,11 @@ export async function processEnrichJob(
       if (!locks.includes('description') && (!description || ai.result.synopsis.length > description.length)) {
         description = ai.result.synopsis || description;
       }
-      if (!locks.includes('category') && (!categoryName || categoryName === '其他')) {
-        if (ai.result.category) categoryName = ai.result.category;
+      if (!locks.includes('category') && !categoryName && ai.result.category) {
+        categoryName = ai.result.category;
       }
-      if (!tagsLocked) tags = sanitizeTags([...tags, ...ai.result.tags]);
-      if (
-        !styleLocked &&
-        writingStyles.length === 0 &&
-        ai.result.writingStyles.length > 0 &&
-        ai.result.writingStyleConfidence >= 0.7
-      ) {
-        writingStyles = ai.result.writingStyles;
-        writingStyleSource = 'ai';
-      }
+      // 可信源标签已覆盖时不再混入 AI 标签
+      if (!tagsLocked && !tags.length) tags = ai.result.tags;
       if (serialStatus === 'unknown' && ai.result.serialStatus !== 'unknown') serialStatus = ai.result.serialStatus;
       confidence = Math.min(0.99, Math.max(confidence, ai.result.confidence * 0.9 + 0.05));
       await recordEnrichment(env.DB, {
@@ -313,7 +321,6 @@ export async function processEnrichJob(
   let category = categoryLocked && book.category_id
     ? categories.find(item => item.id === book.category_id) || null
     : matchCategory(categories, categoryName);
-  if (!category) category = categories.find(item => item.slug === 'qita') || null;
   let authorId = book.author_id;
   if (authorName) {
     const author = await ensureAuthor(env.DB, authorName);
@@ -323,7 +330,6 @@ export async function processEnrichJob(
   // 7. 置信度与状态
   if (authorId) confidence += 0.03;
   if (description.length >= 60) confidence += 0.06;
-  if (writingStyles.length) confidence += 0.02;
   if (coverKey) confidence += 0.03;
   if (best) confidence += 0.04;
   confidence = Math.min(0.99, Number(confidence.toFixed(3)));
@@ -359,9 +365,8 @@ export async function processEnrichJob(
     description: description || null,
     category_id: category?.id || null,
     serial_status: serialStatus,
-    writing_style: writingStyles[0] || null,
-    writing_styles: writingStyles.length ? writingStyles.join(',') : null,
-    writing_style_source: writingStyles.length ? writingStyleSource : 'none',
+    first_published_at: firstPublishedAt,
+    completed_at: completedAt,
     confidence,
     cover_key: coverKey,
     cover_source: coverSource,
@@ -427,8 +432,6 @@ export async function processEnrichJob(
       confidence,
       category: category?.name || null,
       tags,
-      writingStyles,
-      writingStyleSource,
       coverSource,
       organizedKey,
       providers: providerRuns.map(run => ({ provider: run.provider, ok: Boolean(run.result), error: run.error }))

@@ -91,6 +91,18 @@ export async function deleteCategory(db: D1Database, id: string): Promise<void> 
   await db.prepare('DELETE FROM categories WHERE id = ?').bind(id).run();
 }
 
+/** 按给定顺序重排分类：sort 按 10 递增，数组顺序即前台展示顺序。 */
+export async function reorderCategories(db: D1Database, ids: string[]): Promise<void> {
+  if (!ids.length) return;
+  const timestamp = Date.now();
+  const statements = ids.map((id, index) =>
+    db
+      .prepare('UPDATE categories SET sort = ?, updated_at = ? WHERE id = ?')
+      .bind((index + 1) * 10, timestamp, id)
+  );
+  await db.batch(statements);
+}
+
 export async function listTags(db: D1Database, limit = 100, onlyPublished = true): Promise<TagRow[]> {
   const condition = onlyPublished ? "AND b.status = 'published' AND b.merged_into IS NULL" : '';
   const rows = await db

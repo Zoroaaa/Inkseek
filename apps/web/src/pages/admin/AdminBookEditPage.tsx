@@ -15,8 +15,8 @@ import {
   Trash2,
   Unlock
 } from 'lucide-react';
-import { WRITING_STYLES, type BookDetail, type CategoryItem } from '@inkseek/shared';
 import { formatDate, formatFileSize } from '@inkseek/shared';
+import type { BookDetail, CategoryItem } from '@inkseek/shared';
 import { api, patchJson, postJson, deleteRequest, uploadFile } from '../../lib/api';
 import { AdminPageHeader, AdminPanel } from '../../components/admin/AdminPage';
 import { Button } from '../../components/ui/Button';
@@ -26,6 +26,34 @@ import { StatusBadge } from '../../components/ui/Badge';
 import { ErrorState, LoadingBlock } from '../../components/ui/State';
 import { toast } from '../../stores/toast';
 import { cn } from '../../lib/cn';
+
+function toDateInput(ms: number | null): string {
+  if (!ms) return '';
+  const date = new Date(ms);
+  return `${date.getUTCFullYear()}-${String(date.getUTCMonth() + 1).padStart(2, '0')}-${String(
+    date.getUTCDate()
+  ).padStart(2, '0')}`;
+}
+
+function fromDateInput(value: string): number | null {
+  if (!value) return null;
+  const [year, month, day] = value.split('-').map(Number);
+  if (!year || !month || !day) return null;
+  return Date.UTC(year, month - 1, day);
+}
+
+const LOCK_LABELS: Record<string, string> = {
+  title: '书名',
+  subtitle: '副标题',
+  author: '作者',
+  description: '简介',
+  category: '分类',
+  serial_status: '连载状态',
+  cover: '封面',
+  tags: '标签',
+  first_published_at: '首发时间',
+  completed_at: '完结时间'
+};
 
 export function AdminBookEditPage() {
   const { id = '' } = useParams();
@@ -43,7 +71,8 @@ export function AdminBookEditPage() {
     tags: '',
     description: '',
     serialStatus: 'unknown',
-    writingStyles: [] as string[],
+    firstPublishedAt: '',
+    completedAt: '',
     rating: ''
   });
 
@@ -57,13 +86,6 @@ export function AdminBookEditPage() {
     queryKey: ['admin', 'categories'],
     queryFn: () => api<CategoryItem[]>('/api/admin/categories')
   });
-
-  const site = useQuery({
-    queryKey: ['site'],
-    queryFn: () => api<{ writingStyles?: string[] }>('/api/site'),
-    staleTime: 300_000
-  });
-  const writingStyles = site.data?.writingStyles?.length ? site.data.writingStyles : WRITING_STYLES;
 
   const mergeSearch = useQuery({
     queryKey: ['admin', 'merge-search', mergeKeyword],
@@ -93,12 +115,8 @@ export function AdminBookEditPage() {
       tags: book.data.tags.join(', '),
       description: book.data.description || '',
       serialStatus: book.data.serialStatus,
-      writingStyles:
-        book.data.writingStyles?.length
-          ? book.data.writingStyles
-          : book.data.writingStyle
-            ? [book.data.writingStyle]
-            : [],
+      firstPublishedAt: toDateInput(book.data.firstPublishedAt),
+      completedAt: toDateInput(book.data.completedAt),
       rating: book.data.rating === null ? '' : String(book.data.rating)
     });
   }, [book.data]);
@@ -119,7 +137,8 @@ export function AdminBookEditPage() {
         tags: form.tags.split(/[,，]/).map(tag => tag.trim()).filter(Boolean),
         description: form.description || null,
         serialStatus: form.serialStatus,
-        writingStyles: form.writingStyles,
+        firstPublishedAt: fromDateInput(form.firstPublishedAt),
+        completedAt: fromDateInput(form.completedAt),
         rating: form.rating === '' ? null : Number(form.rating)
       }),
     onSuccess: async () => {
@@ -237,37 +256,19 @@ export function AdminBookEditPage() {
                   <option value="ongoing">连载中</option>
                 </Select>
               </Field>
-              <Field label="文风" className="sm:col-span-2">
-                <div className="flex flex-wrap gap-2">
-                  {writingStyles.map(style => {
-                    const active = form.writingStyles.includes(style);
-                    return (
-                      <button
-                        key={style}
-                        type="button"
-                        onClick={() =>
-                          setForm({
-                            ...form,
-                            writingStyles: active
-                              ? form.writingStyles.filter(item => item !== style)
-                              : form.writingStyles.length >= 3
-                                ? form.writingStyles
-                                : [...form.writingStyles, style]
-                          })
-                        }
-                        className={cn(
-                          'rounded-full border px-3 py-1.5 text-xs transition',
-                          active
-                            ? 'border-jade bg-jade/10 text-jade'
-                            : 'border-ink-900/15 bg-white/40 text-ink-500 hover:border-ink-900/30'
-                        )}
-                      >
-                        {style}
-                      </button>
-                    );
-                  })}
-                </div>
-                <span className="mt-1 block text-[10px] text-ink-300">最多 3 个，按点击顺序保存；手动修改后 AI 不再覆盖。</span>
+              <Field label="首发时间">
+                <Input
+                  type="date"
+                  value={form.firstPublishedAt}
+                  onChange={event => setForm({ ...form, firstPublishedAt: event.target.value })}
+                />
+              </Field>
+              <Field label="完结时间">
+                <Input
+                  type="date"
+                  value={form.completedAt}
+                  onChange={event => setForm({ ...form, completedAt: event.target.value })}
+                />
               </Field>
               <Field label="评分（0-10）">
                 <Input
@@ -298,7 +299,9 @@ export function AdminBookEditPage() {
                   <Unlock className="h-4 w-4" /> 解除锁定（{locks.length}）
                 </Button>
               ) : null}
-              <span className="text-[11px] text-ink-300">已锁定：{locks.length ? locks.join('、') : '无'}</span>
+              <span className="text-[11px] text-ink-300">
+                已锁定：{locks.length ? locks.map(lock => LOCK_LABELS[lock] || lock).join('、') : '无'}
+              </span>
             </div>
           </AdminPanel>
 
@@ -390,7 +393,7 @@ export function AdminBookEditPage() {
                 ['置信度', `${(data.confidence * 100).toFixed(0)}%`],
                 ['格式 / 大小', `${data.fileFormat.toUpperCase()} · ${formatFileSize(data.fileSize)}`],
                 ['存储文件名', data.storedFilename || '—'],
-                ['文风来源', data.writingStyleSource || '—'],
+                ['首发 / 完结', `${formatDate(data.firstPublishedAt)} / ${formatDate(data.completedAt)}`],
                 ['章节 / 字数', `${data.chapterCount} 章 · ${data.wordCount.toLocaleString()} 字`],
                 ['来源', data.sourceType || '—'],
                 ['源路径', data.sourcePath || '—'],

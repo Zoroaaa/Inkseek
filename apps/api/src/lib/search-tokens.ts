@@ -101,13 +101,11 @@ export function buildBookSearchTokens(input: {
   author?: string;
   tags?: string[];
   description?: string;
-  writingStyle?: string;
 }): string {
   const titleTokens = searchTokens(input.title);
   const aliasTokens = (input.aliases || []).flatMap(alias => searchTokens(alias));
   const authorTokens = searchTokens(input.author || '');
   const tagTokens = (input.tags || []).flatMap(tag => searchTokens(tag));
-  const styleTokens = searchTokens(input.writingStyle || '');
   const descTokens = searchTokens((input.description || '').slice(0, 600));
 
   return [
@@ -119,7 +117,6 @@ export function buildBookSearchTokens(input: {
     ...authorTokens,
     ...authorTokens,
     ...tagTokens,
-    ...styleTokens,
     ...descTokens
   ].join(' ');
 }

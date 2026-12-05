@@ -1,5 +1,4 @@
--- 抓取源只保留可信站点：起点（官方）、豆瓣、百度百科、维基百科、Google Books
+-- 抓取源固定为「百度百科优先、起点兜底」，彻底移除豆瓣
 UPDATE settings
-SET value = 'qidian,douban,baike,wikipedia,google'
-WHERE key = 'metadata_providers'
-  AND (value NOT LIKE '%baike%' OR value NOT LIKE '%wikipedia%' OR value LIKE '%zxcs%' OR value LIKE '%qishuxia%' OR value LIKE '%biquge%');
+SET value = 'baike,qidian'
+WHERE key = 'metadata_providers';

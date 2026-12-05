@@ -21,9 +21,8 @@ export interface BookRow {
   word_count: number;
   chapter_count: number;
   serial_status: SerialStatus;
-  writing_style: string | null;
-  writing_styles: string | null;
-  writing_style_source: string | null;
+  first_published_at: number | null;
+  completed_at: number | null;
   category_id: string | null;
   category_name: string | null;
   rating: number | null;
@@ -52,11 +51,6 @@ export function coverUrl(key: string | null | undefined): string {
 }
 
 export function rowToSummary(row: BookRow): BookSummary {
-  const writingStyles = row.writing_styles
-    ? row.writing_styles.split(',').map(style => style.trim()).filter(Boolean)
-    : row.writing_style
-      ? [row.writing_style]
-      : [];
   return {
     id: row.id,
     slug: row.slug,
@@ -69,9 +63,8 @@ export function rowToSummary(row: BookRow): BookSummary {
     wordCount: row.word_count,
     chapterCount: row.chapter_count,
     serialStatus: row.serial_status,
-    writingStyle: writingStyles[0] || null,
-    writingStyles,
-    writingStyleSource: row.writing_style_source || (writingStyles.length ? 'ai' : 'none'),
+    firstPublishedAt: row.first_published_at,
+    completedAt: row.completed_at,
     categoryId: row.category_id,
     categoryName: row.category_name,
     rating: row.rating,
@@ -207,9 +200,8 @@ const UPDATABLE = new Set([
   'word_count',
   'chapter_count',
   'serial_status',
-  'writing_style',
-  'writing_styles',
-  'writing_style_source',
+  'first_published_at',
+  'completed_at',
   'category_id',
   'rating',
   'views',

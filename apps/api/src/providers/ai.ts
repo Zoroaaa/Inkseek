@@ -1,10 +1,9 @@
-import { parseWritingStyles } from '@inkseek/shared';
+import { parseTagVocabulary } from '@inkseek/shared';
 import type { Env } from '../types';
 import { getSettings, type SettingsMap } from '../repositories/settings';
 import { recordEnrichment } from '../repositories/enrichment';
 import { decryptSecret } from '../lib/crypto';
 import { normalizeEdition } from '../lib/edition';
-import { normalizeStyles } from '../lib/style-mapper';
 import { AI_THROTTLE, withThrottle } from '../lib/throttle';
 
 export type AiTask = 'filename' | 'classify';
@@ -25,8 +24,6 @@ export interface AiEnrichResult {
   tags: string[];
   synopsis: string;
   serialStatus: 'completed' | 'ongoing' | 'unknown';
-  writingStyles: string[];
-  writingStyleConfidence: number;
   confidence: number;
 }
 
@@ -74,7 +71,7 @@ export const DEFAULT_FILENAME_PROMPT =
   '你是中文小说元数据整理助手。只输出严格 JSON，不要输出解释。无法判断的作者留空，不要编造。分类只能从给定列表中选择。';
 
 export const DEFAULT_CLASSIFY_PROMPT =
-  '你是中文小说编辑。只输出严格 JSON。简介必须基于给出的信息概括，不要编造具体情节、结局或人物关系。文风只能从给定列表中选择。';
+  '你是中文小说编辑。只输出严格 JSON。简介必须基于给出的信息概括，不要编造具体情节、结局或人物关系。标签只能从给定列表中选择。';
 
 function settingTemperature(settings: SettingsMap): number {
   const value = Number(settings.ai_temperature);
@@ -356,10 +353,9 @@ export async function testAiConnection(
 /** AI 返回的分类名可能是「科幻小说」这类变体，先精确匹配再包含匹配。 */
 function resolveCategory(raw: string, categories: string[]): string {
   const value = raw.trim();
-  if (!value) return '其他';
+  if (!value) return '';
   if (categories.includes(value)) return value;
-  const partial = categories.find(name => name !== '其他' && (value.includes(name) || name.includes(value)));
-  return partial || '其他';
+  return categories.find(name => value.includes(name) || name.includes(value)) || '';
 }
 
 async function recordAiFailure(
@@ -376,10 +372,12 @@ async function recordAiFailure(
   }).catch(() => undefined);
 }
 
-export async function parseFilenameWithAi(  env: Env,
+export async function parseFilenameWithAi(
+  env: Env,
   input: { bookId: string; filename: string; sample: string; categories: string[] }
 ): Promise<({ result: AiFilenameResult } & ChatResult) | null> {
   const settings = await getSettings(env.DB);
+  const allowedTags = parseTagVocabulary(settings.ai_tag_vocabulary);
   const systemPrompt = (settings.ai_filename_prompt || '').trim() || DEFAULT_FILENAME_PROMPT;
   const maxTokens = settingTokens(settings, 'ai_filename_max_tokens', 1200, 200, 8000);
   const messages = [
@@ -391,6 +389,7 @@ export async function parseFilenameWithAi(  env: Env,
       role: 'user',
       content: `文件名：${input.filename}
 可选分类：${input.categories.join('、')}
+可选标签：${allowedTags.join('、')}
 正文片段（可能含书名/作者/简介）：
 ${input.sample.slice(0, 2400)}
 
@@ -414,7 +413,7 @@ edition 只在文件名/正文明确出现版本标记时填写，统一为：�
       author: typeof raw.author === 'string' ? raw.author.trim().slice(0, 80) : '',
       aliases: toStringArray(raw.aliases, 5),
       category: resolveCategory(category, input.categories),
-      tags: toStringArray(raw.tags, 6),
+      tags: toStringArray(raw.tags, 6).filter(tag => allowedTags.includes(tag)),
       edition: normalizeEdition(typeof raw.edition === 'string' ? raw.edition : ''),
       serialStatus:
         raw.serialStatus === 'completed' || raw.serialStatus === 'ongoing' ? raw.serialStatus : 'unknown',
@@ -441,9 +440,9 @@ export async function classifyBookWithAi(
   }
 ): Promise<({ result: AiEnrichResult } & ChatResult) | null> {
   const settings = await getSettings(env.DB);
+  const allowedTags = parseTagVocabulary(settings.ai_tag_vocabulary);
   const systemPrompt = (settings.ai_classify_prompt || '').trim() || DEFAULT_CLASSIFY_PROMPT;
   const maxTokens = settingTokens(settings, 'ai_classify_max_tokens', 3000, 500, 16000);
-  const allowedStyles = parseWritingStyles(settings.writing_styles);
   const messages = [
     {
       role: 'system',
@@ -455,13 +454,13 @@ export async function classifyBookWithAi(
 作者：${input.author || '未知'}
 现有简介：${input.description.slice(0, 800) || '无'}
 可选分类：${input.categories.join('、')}
-可选文风：${allowedStyles.join('、')}
+可选标签：${allowedTags.join('、')}
 正文片段：
 ${input.sample.slice(0, 2000)}
 
 请输出 JSON：
-{"category":"分类","tags":["3-6个题材/风格标签"],"synopsis":"150-300字简介","serialStatus":"completed|ongoing|unknown","writingStyles":["1-2个文风"],"writingStyleConfidence":0.0,"confidence":0.0}
-文风要求：只能从可选文风里选 1-2 个，必须有文本或标签依据；不确定就返回空数组，不要为了填满而猜测。`
+{"category":"分类","tags":["3-6个标签"],"synopsis":"150-300字简介","serialStatus":"completed|ongoing|unknown","confidence":0.0}
+标签要求：只能从可选标签里选 3-6 个，必须与文本或已知信息相符；不确定就少选，不要凭空猜测。`
     }
   ];
 
@@ -473,15 +472,12 @@ ${input.sample.slice(0, 2000)}
       return null;
     }
     const category = typeof raw.category === 'string' ? raw.category : '';
-    const rawStyles = toStringArray(raw.writingStyles, 4);
     const result: AiEnrichResult = {
       category: resolveCategory(category, input.categories),
-      tags: toStringArray(raw.tags, 6),
+      tags: toStringArray(raw.tags, 8).filter(tag => allowedTags.includes(tag)),
       synopsis: typeof raw.synopsis === 'string' ? raw.synopsis.trim().slice(0, 600) : '',
       serialStatus:
         raw.serialStatus === 'completed' || raw.serialStatus === 'ongoing' ? raw.serialStatus : 'unknown',
-      writingStyles: normalizeStyles(rawStyles, allowedStyles),
-      writingStyleConfidence: clamp(raw.writingStyleConfidence, 0.5),
       confidence: clamp(raw.confidence, 0.5)
     };
     return { result, ...chat };

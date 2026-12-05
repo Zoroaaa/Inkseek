@@ -95,6 +95,8 @@ CREATE TABLE IF NOT EXISTS books (
   field_locks TEXT NOT NULL DEFAULT '[]',
   metadata TEXT NOT NULL DEFAULT '{}',
   merged_into TEXT,
+  first_published_at INTEGER,
+  completed_at INTEGER,
   created_at INTEGER NOT NULL,
   updated_at INTEGER NOT NULL,
   published_at INTEGER

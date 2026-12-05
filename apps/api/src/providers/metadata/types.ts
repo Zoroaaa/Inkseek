@@ -13,6 +13,8 @@ export interface MetadataResult {
   tags: string[];
   rating: number | null;
   detailUrl: string;
+  firstPublishedAt: number | null;
+  completedAt: number | null;
   confidence: number;
 }
 

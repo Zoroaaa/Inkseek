@@ -334,7 +334,7 @@ export function SourcesPage() {
 
       <AdminPanel className="mt-4" title="AI 与元数据来源" description="AI Key、模型与抓取源开关在「设置」页统一管理。">
         <p className="text-xs leading-relaxed text-ink-500">
-          元数据抓取顺序默认为：起点中文网 → 豆瓣读书 → 百度百科。
+          元数据抓取顺序固定为：百度百科 → 起点中文网（百科失败时才回退起点）。
           全部失败时会用 AI 生成简介，并用生成的 SVG 封面兜底。
         </p>
       </AdminPanel>

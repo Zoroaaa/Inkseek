@@ -37,7 +37,6 @@ export function hostOf(url: string): string {
 
 function configForHost(host: string): ThrottleConfig {
   if (host.includes('qidian.com')) return { maxConcurrent: 3, minIntervalMs: 400 };
-  if (host.includes('douban.com')) return { maxConcurrent: 2, minIntervalMs: 800 };
   if (host.includes('baidu.com')) return { maxConcurrent: 2, minIntervalMs: 800 };
   return { maxConcurrent: 4, minIntervalMs: 150 };
 }
@@ -138,7 +137,6 @@ export async function withThrottle<T>(
 }
 
 export const QIDIAN_THROTTLE = configForHost('www.qidian.com');
-export const DOUBAN_THROTTLE = configForHost('book.douban.com');
 export const BAIKE_THROTTLE = configForHost('baike.baidu.com');
 export const COVER_THROTTLE: ThrottleConfig = { maxConcurrent: 4, minIntervalMs: 150 };
 export const AI_THROTTLE: ThrottleConfig = { maxConcurrent: 4, minIntervalMs: 120 };

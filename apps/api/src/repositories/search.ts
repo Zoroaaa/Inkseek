@@ -10,7 +10,6 @@ export interface SearchParams {
   category?: string;
   tag?: string;
   status?: string;
-  style?: string;
   sort?: 'relevance' | 'latest' | 'popular' | 'words';
 }
 
@@ -30,10 +29,6 @@ function buildFilters(params: SearchParams): { where: string; bindings: Array<st
   if (params.status && ['completed', 'ongoing', 'unknown'].includes(params.status)) {
     where.push('b.serial_status = ?');
     bindings.push(params.status);
-  }
-  if (params.style) {
-    where.push("(b.writing_style = ? OR instr(',' || COALESCE(b.writing_styles, '') || ',', ?) > 0)");
-    bindings.push(params.style, `,${params.style},`);
   }
   return { where: where.join(' AND '), bindings };
 }

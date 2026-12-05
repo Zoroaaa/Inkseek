@@ -1,5 +1,3 @@
-import { parseWritingStyles } from '@inkseek/shared';
-
 export interface SettingsMap {
   [key: string]: string;
 }
@@ -45,15 +43,13 @@ export async function getPublicSettings(db: D1Database): Promise<{
   siteDescription: string;
   downloadEnabled: boolean;
   announcement: string;
-  writingStyles: string[];
 }> {
   const map = await getSettings(db);
   return {
     siteName: map.site_name || '墨寻 Inkseek',
     siteDescription: map.site_description || '在字里行间，寻一本好书。',
     downloadEnabled: settingBool(map, 'download_enabled', false),
-    announcement: map.announcement || '',
-    writingStyles: parseWritingStyles(map.writing_styles)
+    announcement: map.announcement || ''
   };
 }
 

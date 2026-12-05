@@ -40,8 +40,9 @@ const DEFAULTS = {
   ai_classify_max_tokens: '3000',
   ai_filename_prompt: '',
   ai_classify_prompt: '',
-  writing_styles: '',
-  metadata_providers: 'qidian,douban,baike',
+  ai_tag_vocabulary:
+    '豪门,孤儿,盗贼,特工,黑客,明星,特种兵,杀手,老师,学生,胖子,宠物,蜀山,魔王附体,LOL,废材流,护短,卡片,手游,法师,医生,感情,鉴宝,亡灵,职场,吸血鬼,龙,西游,鬼怪,阵法,魔兽,勇猛,玄学,群穿,丹药,练功流,召唤流,恶搞,爆笑,轻松,冷酷,腹黑,阳光,狡猾,机智,猥琐,嚣张,淡定,僵尸,丧尸,盗墓,随身流,软饭流,无敌文,异兽流,系统流,洪荒流,学院流,位面,铁血,励志,坚毅,变身,强者回归,赚钱,争霸流,种田文,宅男,无限流,技术流,凡人流,热血,重生,穿越',
+  metadata_providers: 'baike,qidian',
   metadata_browser_fallback: 'true',
   metadata_browser_concurrency: '8',
   metadata_browser_wait_ms: '1000',
@@ -134,7 +135,7 @@ export function SettingsPage() {
       ai_classify_max_tokens: String(data.ai_classify_max_tokens ?? '3000'),
       ai_filename_prompt: String(data.ai_filename_prompt || ''),
       ai_classify_prompt: String(data.ai_classify_prompt || ''),
-      writing_styles: String(data.writing_styles || ''),
+      ai_tag_vocabulary: String(data.ai_tag_vocabulary || DEFAULTS.ai_tag_vocabulary),
       metadata_providers: String(data.metadata_providers || DEFAULTS.metadata_providers),
       metadata_browser_fallback: String(data.metadata_browser_fallback ?? 'true'),
       metadata_browser_concurrency: String(data.metadata_browser_concurrency ?? '8'),
@@ -180,7 +181,7 @@ export function SettingsPage() {
         ai_classify_max_tokens: Number(form.ai_classify_max_tokens),
         ai_filename_prompt: form.ai_filename_prompt,
         ai_classify_prompt: form.ai_classify_prompt,
-        writing_styles: form.writing_styles,
+        ai_tag_vocabulary: form.ai_tag_vocabulary,
         metadata_providers: form.metadata_providers,
         metadata_browser_fallback: form.metadata_browser_fallback === 'true',
         metadata_browser_concurrency: Number(form.metadata_browser_concurrency),
@@ -496,7 +497,7 @@ export function SettingsPage() {
                 placeholder="留空使用默认提示词"
               />
             </Field>
-            <Field label="分类/简介提示词" hint="留空使用内置默认；文风候选清单会自动追加到提示词">
+            <Field label="分类/简介提示词" hint="留空使用内置默认；标签候选清单会自动追加到提示词">
               <Textarea
                 rows={3}
                 value={form.ai_classify_prompt}
@@ -525,7 +526,7 @@ export function SettingsPage() {
                   },
                   {
                     task: 'classify' as const,
-                    label: '分类 / 简介 / 文风',
+                    label: '分类 / 简介 / 标签',
                     provider: form.ai_classify_provider,
                     model: form.ai_classify_model,
                     setProvider: (value: string) => setForm({ ...form, ai_classify_provider: value }),
@@ -562,16 +563,16 @@ export function SettingsPage() {
               </div>
             </div>
 
-            <Field label="文风清单" hint="逗号分隔；清空恢复内置起点口径 17 项。AI 只从该清单选文风，前台筛选同步">
+            <Field label="AI 标签清单" hint="逗号分隔；AI 只能从该清单选标签，可信源标签不受限制。清空恢复内置 74 项">
               <Textarea
-                rows={2}
-                value={form.writing_styles}
-                onChange={event => setForm({ ...form, writing_styles: event.target.value })}
-                placeholder="热血,轻松,搞笑,快节奏,日常文,冷静,杀伐果断,脑洞大,思路清奇,腹黑,草根崛起,爽文,群像,吐槽,治愈,智商在线,其他"
+                rows={3}
+                value={form.ai_tag_vocabulary}
+                onChange={event => setForm({ ...form, ai_tag_vocabulary: event.target.value })}
+                placeholder="豪门,孤儿,盗贼,特工,黑客,明星..."
               />
             </Field>
 
-            <Field label="元数据抓取源" hint="仅可信源，逗号分隔，顺序即优先级；填 none 关闭抓取（大批量导入可先入库，之后再重跑补全）">
+            <Field label="元数据抓取源" hint="默认 baike,qidian：百科优先，失败才回退起点；填 none 关闭抓取">
               <Input value={form.metadata_providers} onChange={event => setForm({ ...form, metadata_providers: event.target.value })} />
             </Field>
 

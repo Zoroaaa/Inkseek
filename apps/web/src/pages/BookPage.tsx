@@ -103,6 +103,8 @@ export function BookPage() {
                 { icon: Hash, label: '大小', value: formatFileSize(data.fileSize) },
                 { icon: ListTree, label: '章节', value: `${data.chapterCount} 章` },
                 { icon: BookOpen, label: '字数', value: formatWordCount(data.wordCount) },
+                { icon: CalendarDays, label: '首发', value: formatDate(data.firstPublishedAt) },
+                { icon: CalendarDays, label: '完结', value: formatDate(data.completedAt) },
                 { icon: CalendarDays, label: '上架', value: formatDate(data.publishedAt) },
                 { icon: User, label: '来源', value: data.sourceType || '本地导入' }
               ].map(item => {
@@ -128,15 +130,6 @@ export function BookPage() {
                 {data.serialStatus === 'completed' ? '已完结' : '连载中'}
               </Badge>
             ) : null}
-            {data.writingStyles?.length
-              ? data.writingStyles.map(style => (
-                  <Badge key={style} className="border-jade/20 bg-jade/10 text-jade">
-                    文风 · {style}
-                  </Badge>
-                ))
-              : data.writingStyle
-                ? <Badge className="border-jade/20 bg-jade/10 text-jade">文风 · {data.writingStyle}</Badge>
-                : null}
             {data.tags.slice(0, 6).map(tag => (
               <Link key={tag} to={`/search?q=${encodeURIComponent(tag)}`} className="badge hover:border-ink-900/30">
                 {tag}

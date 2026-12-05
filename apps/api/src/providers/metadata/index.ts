@@ -1,17 +1,15 @@
 import type { Env } from '../../types';
 import type { MetadataQuery, MetadataResult } from './types';
 import { searchQidian } from './qidian';
-import { searchDouban } from './douban';
 import { searchBaike } from './baike';
 
-/** 只接入可信源：起点（官方）、豆瓣读书、百度百科。 */
-export type MetadataProviderName = 'qidian' | 'douban' | 'baike';
+/** 抓取源固定顺序：百度百科优先，失败再回退起点。 */
+export type MetadataProviderName = 'qidian' | 'baike';
 
 type ProviderFn = (env: Env, query: MetadataQuery) => Promise<MetadataResult | null>;
 
 const PROVIDERS: Record<MetadataProviderName, ProviderFn> = {
   qidian: searchQidian,
-  douban: searchDouban,
   baike: searchBaike
 };
 
@@ -21,7 +19,10 @@ export interface ProviderRun {
   error: string | null;
 }
 
-/** 并行抓取，单源超时互不影响；Queue 并发 3，整体压力仍可控。 */
+/**
+ * 顺序抓取：前一个源成功即停止，避免同一本书同时打多个站点。
+ * 例如百科命中后不再请求起点；百科无结果时才回退起点。
+ */
 export async function runMetadataProviders(
   env: Env,
   query: MetadataQuery,
@@ -31,26 +32,24 @@ export async function runMetadataProviders(
     .map(name => ({ name, provider: PROVIDERS[name as MetadataProviderName] }))
     .filter((entry): entry is { name: string; provider: ProviderFn } => Boolean(entry.provider));
 
-  const settled = await Promise.allSettled(tasks.map(entry => entry.provider(env, query)));
-  return tasks.map((entry, index) => {
-    const outcome = settled[index];
-    if (outcome?.status === 'fulfilled') {
-      return { provider: entry.name, result: outcome.value, error: outcome.value ? null : 'no_match' };
+  const runs: ProviderRun[] = [];
+  for (const task of tasks) {
+    try {
+      const result = await task.provider(env, query);
+      runs.push({ provider: task.name, result, error: result ? null : 'no_match' });
+      if (result) break;
+    } catch (error) {
+      runs.push({
+        provider: task.name,
+        result: null,
+        error: error instanceof Error ? error.message.slice(0, 300) : 'unknown_error'
+      });
     }
-    return {
-      provider: entry.name,
-      result: null,
-      error:
-        outcome?.status === 'rejected'
-          ? outcome.reason instanceof Error
-            ? outcome.reason.message.slice(0, 300)
-            : 'unknown_error'
-          : 'unknown_error'
-    };
-  });
+  }
+  return runs;
 }
 
-const DEFAULT_PROVIDERS = ['qidian', 'douban', 'baike'];
+export const DEFAULT_PROVIDERS = ['baike', 'qidian'];
 
 export function parseProviderSetting(value: string | undefined): string[] {
   if (!value) return DEFAULT_PROVIDERS;

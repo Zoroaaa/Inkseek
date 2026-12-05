@@ -31,8 +31,8 @@ export const bookUpdateSchema = z.object({
   categoryId: z.string().nullable().optional(),
   tags: z.array(z.string().min(1).max(40)).max(20).optional(),
   serialStatus: serialStatusSchema.optional(),
-  writingStyle: z.string().max(20).nullable().optional(),
-  writingStyles: z.array(z.string().max(20)).max(4).optional(),
+  firstPublishedAt: z.number().int().nullable().optional(),
+  completedAt: z.number().int().nullable().optional(),
   rating: z.number().min(0).max(10).nullable().optional(),
   metadata: z.record(z.string(), z.unknown()).optional()
 });
@@ -45,6 +45,10 @@ export const batchActionSchema = z.object({
 export const mergeSchema = z.object({
   sourceId: z.string().min(1),
   targetId: z.string().min(1)
+});
+
+export const reorderCategoriesSchema = z.object({
+  ids: z.array(z.string().min(1)).min(1).max(200)
 });
 
 export const categorySchema = z.object({
@@ -109,7 +113,7 @@ export const settingsSchema = z.object({
   ai_classify_max_tokens: z.number().int().min(500).max(16000).optional(),
   ai_filename_prompt: z.string().max(4000).optional(),
   ai_classify_prompt: z.string().max(4000).optional(),
-  writing_styles: z.string().max(500).optional(),
+  ai_tag_vocabulary: z.string().max(5000).optional(),
   metadata_browser_fallback: z.boolean().optional(),
   metadata_browser_concurrency: z.number().int().min(1).max(10).optional(),
   metadata_browser_wait_ms: z.number().int().min(500).max(10000).optional(),
@@ -138,7 +142,6 @@ export const searchQuerySchema = z.object({
   category: z.string().max(60).optional(),
   tag: z.string().max(60).optional(),
   status: z.string().max(20).optional(),
-  style: z.string().max(20).optional(),
   sort: z.enum(['relevance', 'latest', 'popular', 'words']).optional().default('relevance')
 });
 
