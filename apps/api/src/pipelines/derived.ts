@@ -1,6 +1,5 @@
 import type { Env } from '../types';
 import type { RawChapter } from './chapterize';
-import { countWords } from './chapterize';
 
 export interface ChapterManifestItem {
   index: number;
@@ -51,51 +50,72 @@ export async function writeBookDerived(
   totalChars: number,
   wordCount: number
 ): Promise<ChapterManifest> {
-  const manifestChapters: ChapterManifestItem[] = [];
-  const chunks: Array<{ chunk: number; chapters: Array<{ index: number; title: string; content: string }> }> = [];
+  const writer = createDerivedWriter(env, bookId);
+  for (const chapter of chapters) {
+    await writer.addChapter(chapter);
+  }
+  return writer.finish({ totalChars, wordCount });
+}
 
-  chapters.forEach((chapter, index) => {
-    const chunk = Math.floor(index / CHUNK_SIZE);
+export interface DerivedWriter {
+  addChapter: (chapter: Omit<RawChapter, 'index'>) => Promise<void>;
+  finish: (input: { totalChars: number; wordCount: number }) => Promise<ChapterManifest>;
+}
+
+/**
+ * 增量写入派生数据：章节攒够 50 个就写一个分块，避免大文件把全部章节留在内存。
+ */
+export function createDerivedWriter(env: Env, bookId: string): DerivedWriter {
+  const manifestChapters: ChapterManifestItem[] = [];
+  let pending: { chunk: number; chapters: Array<{ index: number; title: string; content: string }> } = {
+    chunk: 0,
+    chapters: []
+  };
+
+  const flush = async (): Promise<void> => {
+    if (!pending.chapters.length) return;
+    await env.MEDIA_PRIVATE.put(chunkKey(bookId, pending.chunk), JSON.stringify(pending), {
+      httpMetadata: { contentType: 'application/json; charset=utf-8' }
+    });
+    pending = { chunk: pending.chunk + 1, chapters: [] };
+  };
+
+  const addChapter = async (chapter: Omit<RawChapter, 'index'>): Promise<void> => {
+    const index = manifestChapters.length;
+    const chunkIndex = Math.floor(index / CHUNK_SIZE);
+    if (chunkIndex !== pending.chunk) await flush();
+    pending.chunk = chunkIndex;
     manifestChapters.push({
       index,
       title: chapter.title,
       chars: chapter.chars,
-      chunk,
+      chunk: chunkIndex,
       start: chapter.start,
       end: chapter.end
     });
-    if (!chunks[chunk]) chunks[chunk] = { chunk, chapters: [] };
-    chunks[chunk]!.chapters.push({ index, title: chapter.title, content: chapter.content });
-  });
-
-  const manifest: ChapterManifest = {
-    version: 1,
-    bookId,
-    totalChars,
-    wordCount: wordCount || countWords(chapters.map(chapter => chapter.content).join('\n')),
-    chapterCount: chapters.length,
-    generatedAt: Date.now(),
-    chapters: manifestChapters
+    pending.chapters.push({ index, title: chapter.title, content: chapter.content });
+    if (pending.chapters.length >= CHUNK_SIZE) await flush();
   };
 
-  await env.MEDIA_PRIVATE.put(manifestKey(bookId), JSON.stringify(manifest), {
-    httpMetadata: { contentType: 'application/json; charset=utf-8' }
-  });
-  invalidateManifest(bookId);
+  const finish = async (input: { totalChars: number; wordCount: number }): Promise<ChapterManifest> => {
+    await flush();
+    const manifest: ChapterManifest = {
+      version: 1,
+      bookId,
+      totalChars: input.totalChars,
+      wordCount: input.wordCount,
+      chapterCount: manifestChapters.length,
+      generatedAt: Date.now(),
+      chapters: manifestChapters
+    };
+    await env.MEDIA_PRIVATE.put(manifestKey(bookId), JSON.stringify(manifest), {
+      httpMetadata: { contentType: 'application/json; charset=utf-8' }
+    });
+    invalidateManifest(bookId);
+    return manifest;
+  };
 
-  // 逐块序列化并按小批量写入：避免一次性构造所有分块的 JSON 字符串导致内存峰值过高
-  const WRITE_BATCH = 4;
-  for (let index = 0; index < chunks.length; index += WRITE_BATCH) {
-    const batch = chunks.slice(index, index + WRITE_BATCH);
-    await Promise.all(
-      batch.map(chunk =>
-        env.MEDIA_PRIVATE.put(chunkKey(bookId, chunk.chunk), JSON.stringify(chunk), {
-          httpMetadata: { contentType: 'application/json; charset=utf-8' }
-        })
-      )
-    );
-  }
-  return manifest;
+  return { addChapter, finish };
 }
 
 export async function readManifest(env: Env, bookId: string): Promise<ChapterManifest | null> {

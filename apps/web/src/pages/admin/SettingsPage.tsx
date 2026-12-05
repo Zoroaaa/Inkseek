@@ -51,6 +51,8 @@ const DEFAULTS = {
   max_upload_epub_mb: '50',
   max_upload_other_mb: '100',
   import_upload_concurrency: '4',
+  txt_stream_threshold_mb: '20',
+  txt_stream_chunk_mb: '15',
   auto_enrich_enabled: 'false',
   auto_enrich_interval_minutes: '30',
   auto_enrich_batch_size: '50',
@@ -147,6 +149,8 @@ export function SettingsPage() {
       max_upload_epub_mb: String(data.max_upload_epub_mb ?? '50'),
       max_upload_other_mb: String(data.max_upload_other_mb ?? '100'),
       import_upload_concurrency: String(data.import_upload_concurrency ?? '4'),
+      txt_stream_threshold_mb: String(data.txt_stream_threshold_mb ?? '20'),
+      txt_stream_chunk_mb: String(data.txt_stream_chunk_mb ?? '15'),
       auto_enrich_enabled: String(data.auto_enrich_enabled ?? 'false'),
       auto_enrich_interval_minutes: String(data.auto_enrich_interval_minutes ?? '30'),
       auto_enrich_batch_size: String(data.auto_enrich_batch_size ?? '50'),
@@ -195,6 +199,8 @@ export function SettingsPage() {
         max_upload_epub_mb: Number(form.max_upload_epub_mb),
         max_upload_other_mb: Number(form.max_upload_other_mb),
         import_upload_concurrency: Number(form.import_upload_concurrency),
+        txt_stream_threshold_mb: Number(form.txt_stream_threshold_mb),
+        txt_stream_chunk_mb: Number(form.txt_stream_chunk_mb),
         auto_enrich_enabled: form.auto_enrich_enabled === 'true',
         auto_enrich_interval_minutes: Number(form.auto_enrich_interval_minutes),
         auto_enrich_batch_size: Number(form.auto_enrich_batch_size),
@@ -391,6 +397,24 @@ export function SettingsPage() {
                   max={8}
                   value={form.import_upload_concurrency}
                   onChange={event => setForm({ ...form, import_upload_concurrency: event.target.value })}
+                />
+              </Field>
+              <Field label="切片阈值（MB）" hint="不超过该大小的 TXT 整本解析，默认 20">
+                <Input
+                  type="number"
+                  min={5}
+                  max={100}
+                  value={form.txt_stream_threshold_mb}
+                  onChange={event => setForm({ ...form, txt_stream_threshold_mb: event.target.value })}
+                />
+              </Field>
+              <Field label="切片大小（MB）" hint="超过阈值后按该大小分段读取，默认 15">
+                <Input
+                  type="number"
+                  min={4}
+                  max={60}
+                  value={form.txt_stream_chunk_mb}
+                  onChange={event => setForm({ ...form, txt_stream_chunk_mb: event.target.value })}
                 />
               </Field>
             </div>

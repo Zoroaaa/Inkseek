@@ -122,6 +122,8 @@ export const settingsSchema = z.object({
   max_upload_epub_mb: z.number().min(1).max(100).optional(),
   max_upload_other_mb: z.number().min(1).max(100).optional(),
   import_upload_concurrency: z.number().int().min(1).max(8).optional(),
+  txt_stream_threshold_mb: z.number().int().min(5).max(100).optional(),
+  txt_stream_chunk_mb: z.number().int().min(4).max(60).optional(),
   auto_enrich_enabled: z.boolean().optional(),
   auto_enrich_interval_minutes: z.number().int().min(15).max(1440).optional(),
   auto_enrich_batch_size: z.number().int().min(1).max(200).optional(),

@@ -1,5 +1,5 @@
 import { decodeGbk } from '../utils/gbk';
-import { chapterize, countWords, type ChapterizeResult } from './chapterize';
+import { chapterize, type ChapterizeResult } from './chapterize';
 import { sniffMetadataFromText, type SniffedMetadata } from './filename';
 
 export interface TxtParseResult extends ChapterizeResult {
@@ -78,14 +78,18 @@ export function decodeText(bytes: Uint8Array): { text: string; encoding: string 
   return best;
 }
 
-export function parseTxt(bytes: Uint8Array): TxtParseResult {
-  const { text, encoding } = decodeText(bytes);
+/** 解析已解码的正文；调用方可在解码后释放原始字节，降低大文件内存峰值。 */
+export function parseDecodedText(text: string, encoding: string): TxtParseResult {
   const chapterized = chapterize(text);
   const sniffed = sniffMetadataFromText(text);
   return {
     ...chapterized,
-    wordCount: chapterized.wordCount || countWords(text),
     encoding,
     sniffed
   };
+}
+
+export function parseTxt(bytes: Uint8Array): TxtParseResult {
+  const { text, encoding } = decodeText(bytes);
+  return parseDecodedText(text, encoding);
 }

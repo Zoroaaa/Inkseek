@@ -7,11 +7,16 @@ import { getImportByBookId, updateImportItem } from '../repositories/imports';
 import { recordEnrichment } from '../repositories/enrichment';
 import { createCoverCandidate } from '../repositories/covers';
 import { clearDerived, writeBookDerived } from '../pipelines/derived';
-import { parseTxt } from '../pipelines/txt';
+import { decodeText, parseDecodedText } from '../pipelines/txt';
+import { parseTxtStreamed } from '../pipelines/txt-stream';
 import { parseEpub } from '../pipelines/epub';
 import { uploadCoverBytes } from '../providers/covers';
 import { enqueueEnrich } from './jobs';
+import { getSettings, settingNumber } from '../repositories/settings';
 import { normalizeTitleKey } from '@inkseek/shared';
+
+/** 流式解析的硬上限，防止异常超大文件无限占用队列时间。 */
+const MAX_TXT_PARSE_BYTES = 120 * 1024 * 1024;
 
 async function markParseFailure(env: Env, book: BookRow, message: string): Promise<void> {
   await updateBookRow(env.DB, book.id, { status: 'failed', updated_at: Date.now() });
@@ -43,14 +48,33 @@ export async function processParseJob(env: Env, bookId: string): Promise<void> {
   }
 
   try {
-    const buffer = new Uint8Array(await object.arrayBuffer());
+    const settings = await getSettings(env.DB);
+    const streamThresholdMb = Math.min(
+      100,
+      Math.max(5, Math.round(settingNumber(settings, 'txt_stream_threshold_mb', 20)))
+    );
+    const streamChunkMb = Math.min(
+      60,
+      Math.max(4, Math.round(settingNumber(settings, 'txt_stream_chunk_mb', 15)))
+    );
+    // 先按 R2 对象大小检查限制，避免超限文件也读进内存
     const limit = await maxBytesFor(env.DB, book.file_format);
-    if (buffer.byteLength > limit) {
+    if (object.size > limit) {
       await markParseFailure(env, book, `文件超过 ${Math.round(limit / 1024 / 1024)}MB 限制，未解析`);
       return;
     }
+    if (book.file_format === 'txt' && object.size > MAX_TXT_PARSE_BYTES) {
+      await markParseFailure(
+        env,
+        book,
+        `TXT 超过 ${Math.round(MAX_TXT_PARSE_BYTES / 1024 / 1024)}MB，超出单次解析上限，请拆分后再导入`
+      );
+      return;
+    }
 
-    let chapters: Awaited<ReturnType<typeof parseTxt>>['chapters'] = [];
+    let chapters: Awaited<ReturnType<typeof parseDecodedText>>['chapters'] = [];
+    let chapterCount = 0;
+    let derivedWritten = false;
     let totalChars = 0;
     let wordCount = 0;
     let format = book.file_format;
@@ -61,16 +85,41 @@ export async function processParseJob(env: Env, bookId: string): Promise<void> {
     let coverInfo: { key: string } | null = null;
 
     if (format === 'txt') {
-      const parsed = parseTxt(buffer);
-      chapters = parsed.chapters;
-      totalChars = parsed.totalChars;
-      wordCount = parsed.wordCount;
-      embeddedTitle = parsed.sniffed.title;
-      embeddedAuthor = parsed.sniffed.author;
-      embeddedDescription = parsed.sniffed.description;
+      if (object.size > streamThresholdMb * 1024 * 1024) {
+        // 大文件：分段读取、增量切章、增量写分块，内存不随文件大小增长
+        const streamed = await parseTxtStreamed(
+          env,
+          book.id,
+          book.file_key,
+          object.size,
+          streamChunkMb * 1024 * 1024
+        );
+        chapterCount = streamed.chapterCount;
+        totalChars = streamed.totalChars;
+        wordCount = streamed.wordCount;
+        embeddedTitle = streamed.sniffed.title;
+        embeddedAuthor = streamed.sniffed.author;
+        embeddedDescription = streamed.sniffed.description;
+        derivedWritten = true;
+      } else {
+        let buffer: Uint8Array | null = new Uint8Array(await object.arrayBuffer());
+        const decoded = decodeText(buffer);
+        // 解码后立即释放原始字节，章节切分时只保留文本与章节内容
+        buffer = null;
+        const parsed = parseDecodedText(decoded.text, decoded.encoding);
+        chapters = parsed.chapters;
+        chapterCount = parsed.chapters.length;
+        totalChars = parsed.totalChars;
+        wordCount = parsed.wordCount;
+        embeddedTitle = parsed.sniffed.title;
+        embeddedAuthor = parsed.sniffed.author;
+        embeddedDescription = parsed.sniffed.description;
+      }
     } else if (format === 'epub') {
+      const buffer = new Uint8Array(await object.arrayBuffer());
       const parsed = parseEpub(buffer);
       chapters = parsed.chapters;
+      chapterCount = parsed.chapters.length;
       totalChars = parsed.totalChars;
       wordCount = parsed.wordCount;
       embeddedTitle = parsed.title;
@@ -84,8 +133,10 @@ export async function processParseJob(env: Env, bookId: string): Promise<void> {
       format = 'other';
     }
 
-    await clearDerived(env, book.id);
-    await writeBookDerived(env, book.id, chapters, totalChars, wordCount);
+    if (!derivedWritten) {
+      await clearDerived(env, book.id);
+      await writeBookDerived(env, book.id, chapters, totalChars, wordCount);
+    }
 
     const locks = rowLocks(book);
     const parsedEvidence = (() => {
@@ -100,7 +151,7 @@ export async function processParseJob(env: Env, bookId: string): Promise<void> {
     const updates: Record<string, unknown> = {
       status: book.status === 'hidden' ? 'hidden' : 'parsed',
       word_count: wordCount,
-      chapter_count: chapters.length,
+      chapter_count: chapterCount,
       updated_at: Date.now()
     };
 
@@ -157,7 +208,7 @@ export async function processParseJob(env: Env, bookId: string): Promise<void> {
       provider: 'local',
       result: {
         format,
-        chapters: chapters.length,
+        chapters: chapterCount,
         wordCount,
         totalChars,
         embeddedTitle,

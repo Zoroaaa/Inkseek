@@ -744,6 +744,12 @@ adminRoutes.put('/settings', async c => {
   if (input.import_upload_concurrency !== undefined) {
     patch.import_upload_concurrency = String(input.import_upload_concurrency);
   }
+  if (input.txt_stream_threshold_mb !== undefined) {
+    patch.txt_stream_threshold_mb = String(input.txt_stream_threshold_mb);
+  }
+  if (input.txt_stream_chunk_mb !== undefined) {
+    patch.txt_stream_chunk_mb = String(input.txt_stream_chunk_mb);
+  }
   if (input.auto_enrich_enabled !== undefined) {
     patch.auto_enrich_enabled = input.auto_enrich_enabled ? 'true' : 'false';
   }
