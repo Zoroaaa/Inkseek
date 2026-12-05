@@ -5,6 +5,7 @@ import { recordEnrichment } from '../repositories/enrichment';
 import { decryptSecret } from '../lib/crypto';
 import { normalizeEdition } from '../lib/edition';
 import { normalizeStyles } from '../lib/style-mapper';
+import { AI_THROTTLE, withThrottle } from '../lib/throttle';
 
 export type AiTask = 'filename' | 'classify';
 
@@ -230,12 +231,14 @@ async function runExternalAi(
   const temperature = options.temperature ?? 0.2;
 
   const call = async (url: string, tokens: number) => {
-    const response = await fetch(url, {
-      method: 'POST',
-      headers: { Authorization: `Bearer ${apiKey}`, 'Content-Type': 'application/json' },
-      body: JSON.stringify({ model, messages, temperature, max_tokens: tokens, stream: false }),
-      signal: AbortSignal.timeout(45_000)
-    });
+    const response = await withThrottle(env, url, AI_THROTTLE, () =>
+      fetch(url, {
+        method: 'POST',
+        headers: { Authorization: `Bearer ${apiKey}`, 'Content-Type': 'application/json' },
+        body: JSON.stringify({ model, messages, temperature, max_tokens: tokens, stream: false }),
+        signal: AbortSignal.timeout(45_000)
+      })
+    );
     if (!response.ok) {
       const body = await response.text().catch(() => '');
       throw new Error(`外部 AI HTTP ${response.status}: ${body.slice(0, 200)}`);
@@ -373,8 +376,7 @@ async function recordAiFailure(
   }).catch(() => undefined);
 }
 
-export async function parseFilenameWithAi(
-  env: Env,
+export async function parseFilenameWithAi(  env: Env,
   input: { bookId: string; filename: string; sample: string; categories: string[] }
 ): Promise<({ result: AiFilenameResult } & ChatResult) | null> {
   const settings = await getSettings(env.DB);
@@ -487,6 +489,75 @@ ${input.sample.slice(0, 2000)}
     const message = error instanceof Error ? error.message : 'unknown';
     console.warn('[inkseek] ai enrich failed', message);
     await recordAiFailure(env, input.bookId, 'ai_classify', message);
+    return null;
+  }
+}
+
+export interface DuplicateBrief {
+  title: string;
+  author: string;
+  description?: string;
+  rawFilename?: string | null;
+  fileSizeKb?: number;
+}
+
+export interface DuplicateJudge {
+  sameBook: boolean;
+  confidence: number;
+  reason: string;
+  provider: string;
+  model: string;
+}
+
+const DUPLICATE_PROMPT = `你是书库去重助手。判断两本书是否指向同一部作品（同一本书的不同文件、不同版本都算同一部）。
+只输出 JSON：{"sameBook":true|false,"confidence":0.0-1.0,"reason":"简短理由"}
+判断规则：
+- 书名相同、作者相同 → 同一部
+- 书名有错别字、多字少字、版本后缀（精校、校对、全本、完结、未删减、修订），且作者相同或都缺失 → 大概率同一部
+- 书名相似但作者完全不同、简介主题无关 → 不是同一部
+- 不确定时降低 confidence，不要强行判定。`;
+
+/** 判断两本书是否为同一部作品；失败返回 null，由调用方回退到规则评分。 */
+export async function judgeDuplicateWithAi(
+  env: Env,
+  a: DuplicateBrief,
+  b: DuplicateBrief
+): Promise<DuplicateJudge | null> {
+  const messages = [
+    { role: 'system', content: DUPLICATE_PROMPT },
+    {
+      role: 'user',
+      content: JSON.stringify({
+        bookA: {
+          title: a.title,
+          author: a.author || '',
+          description: (a.description || '').slice(0, 400),
+          filename: a.rawFilename || '',
+          sizeKb: a.fileSizeKb ?? 0
+        },
+        bookB: {
+          title: b.title,
+          author: b.author || '',
+          description: (b.description || '').slice(0, 400),
+          filename: b.rawFilename || '',
+          sizeKb: b.fileSizeKb ?? 0
+        }
+      })
+    }
+  ];
+  try {
+    const chat = await runChat(env, messages, 'classify', 500);
+    const raw = extractJson(chat.content) as Record<string, unknown> | null;
+    if (!raw || typeof raw.sameBook !== 'boolean') return null;
+    return {
+      sameBook: raw.sameBook,
+      confidence: clamp(raw.confidence, raw.sameBook ? 0.7 : 0.5),
+      reason: typeof raw.reason === 'string' ? raw.reason.slice(0, 200) : '',
+      provider: chat.provider,
+      model: chat.model
+    };
+  } catch (error) {
+    console.warn('[inkseek] ai duplicate judge failed', error instanceof Error ? error.message : error);
     return null;
   }
 }

@@ -3,7 +3,7 @@ import { AppError } from '@inkseek/shared';
 import { searchQuerySchema } from '@inkseek/shared';
 import type { AppEnv } from '../types';
 import { ok } from '../lib/response';
-import { parseQuery } from '../lib/validation';
+import { parseQuery, parseIntParam } from '../lib/validation';
 import { detectEdition } from '../lib/edition';
 import { getBookRow, incrementDownloads, incrementViews } from '../repositories/books';
 import { readChapter, readManifest } from '../pipelines/derived';
@@ -68,8 +68,8 @@ publicRoutes.get('/books/:id/chapters', async c => {
   const id = c.req.param('id');
   if (!id) throw new AppError('BAD_REQUEST');
   await requirePublishedBook(c.env, id);
-  const page = Math.max(1, Number(c.req.query('page') || 1));
-  const pageSize = Math.min(500, Math.max(20, Number(c.req.query('pageSize') || 200)));
+  const page = parseIntParam(c.req.query('page'), 1, 1, 1_000_000);
+  const pageSize = parseIntParam(c.req.query('pageSize'), 200, 20, 500);
   const manifest = await readManifest(c.env, id);
   if (!manifest) return ok(c, { chapters: [], total: 0, page, pageSize });
   const start = (page - 1) * pageSize;
@@ -133,8 +133,8 @@ publicRoutes.get('/categories', async c => ok(c, await categoriesPayload(c.env))
 publicRoutes.get('/categories/:slug', async c => {
   const slug = c.req.param('slug');
   if (!slug) throw new AppError('BAD_REQUEST');
-  const page = Math.max(1, Number(c.req.query('page') || 1));
-  const pageSize = Math.min(50, Math.max(1, Number(c.req.query('pageSize') || 20)));
+  const page = parseIntParam(c.req.query('page'), 1, 1, 1_000_000);
+  const pageSize = parseIntParam(c.req.query('pageSize'), 20, 1, 50);
   const payload = await categoryPayload(c.env, slug, page, pageSize);
   if (!payload) throw new AppError('NOT_FOUND');
   return ok(c, payload);
@@ -145,8 +145,8 @@ publicRoutes.get('/tags', async c => ok(c, await tagsPayload(c.env)));
 publicRoutes.get('/tags/:slug', async c => {
   const slug = c.req.param('slug');
   if (!slug) throw new AppError('BAD_REQUEST');
-  const page = Math.max(1, Number(c.req.query('page') || 1));
-  const pageSize = Math.min(50, Math.max(1, Number(c.req.query('pageSize') || 20)));
+  const page = parseIntParam(c.req.query('page'), 1, 1, 1_000_000);
+  const pageSize = parseIntParam(c.req.query('pageSize'), 20, 1, 50);
   const payload = await tagPayload(c.env, slug, page, pageSize);
   if (!payload) throw new AppError('NOT_FOUND');
   return ok(c, payload);

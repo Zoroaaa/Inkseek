@@ -48,9 +48,17 @@ const DEFAULTS = {
   max_upload_txt_mb: '30',
   max_upload_epub_mb: '50',
   max_upload_other_mb: '100',
+  import_upload_concurrency: '4',
+  auto_enrich_enabled: 'false',
+  auto_enrich_interval_minutes: '30',
+  auto_enrich_batch_size: '50',
+  ai_audit_use_ai: 'true',
+  ai_audit_batch_size: '100',
   search_mode: 'fts',
   open_api_enabled: 'true',
   open_api_key: '',
+  open_api_rate_limit: '120',
+  alert_webhook_url: '',
   cors_origins: 'https://atlas.wort.uk',
   auto_publish_threshold: '0.85',
   organize_by_category: 'true'
@@ -66,6 +74,44 @@ export function SettingsPage() {
   const [form, setForm] = useState({ ...DEFAULTS, download_enabled: false, organize_by_category: true });
   const [newAiKey, setNewAiKey] = useState('');
   const [clearAiKey, setClearAiKey] = useState(false);
+  const [restoring, setRestoring] = useState(false);
+
+  async function exportBackup() {
+    try {
+      const response = await fetch('/api/admin/backup/export', { credentials: 'include' });
+      if (!response.ok) throw new Error(`导出失败（${response.status}）`);
+      const blob = await response.blob();
+      const url = URL.createObjectURL(blob);
+      const link = document.createElement('a');
+      link.href = url;
+      link.download = `inkseek-backup-${new Date().toISOString().slice(0, 10)}.json`;
+      link.click();
+      URL.revokeObjectURL(url);
+      toast.success('备份已导出');
+    } catch (error) {
+      toast.error(error instanceof Error ? error.message : '导出失败');
+    }
+  }
+
+  async function restoreBackup(file: File) {
+    setRestoring(true);
+    try {
+      const payload = JSON.parse(await file.text()) as unknown;
+      const result = await postJson<{ restored: Record<string, number>; skipped: number }>(
+        '/api/admin/backup/restore',
+        payload
+      );
+      const summary = Object.entries(result.restored)
+        .map(([table, count]) => `${table} ${count}`)
+        .join('，');
+      toast.success(`恢复完成：${summary}；跳过 ${result.skipped}`);
+      await queryClient.invalidateQueries({ queryKey: ['admin'] });
+    } catch (error) {
+      toast.error(error instanceof Error ? error.message : '恢复失败');
+    } finally {
+      setRestoring(false);
+    }
+  }
 
   useEffect(() => {
     if (!settings.data) return;
@@ -96,9 +142,17 @@ export function SettingsPage() {
       max_upload_txt_mb: String(data.max_upload_txt_mb ?? '30'),
       max_upload_epub_mb: String(data.max_upload_epub_mb ?? '50'),
       max_upload_other_mb: String(data.max_upload_other_mb ?? '100'),
+      import_upload_concurrency: String(data.import_upload_concurrency ?? '4'),
+      auto_enrich_enabled: String(data.auto_enrich_enabled ?? 'false'),
+      auto_enrich_interval_minutes: String(data.auto_enrich_interval_minutes ?? '30'),
+      auto_enrich_batch_size: String(data.auto_enrich_batch_size ?? '50'),
+      ai_audit_use_ai: String(data.ai_audit_use_ai ?? 'true'),
+      ai_audit_batch_size: String(data.ai_audit_batch_size ?? '100'),
       search_mode: String(data.search_mode || 'fts'),
       open_api_enabled: String(data.open_api_enabled || 'true'),
       open_api_key: String(data.open_api_key || ''),
+      open_api_rate_limit: String(data.open_api_rate_limit ?? '120'),
+      alert_webhook_url: String(data.alert_webhook_url || ''),
       cors_origins: String(data.cors_origins || DEFAULTS.cors_origins),
       auto_publish_threshold: String(data.auto_publish_threshold || DEFAULTS.auto_publish_threshold),
       download_enabled: String(data.download_enabled) === 'true',
@@ -134,9 +188,17 @@ export function SettingsPage() {
         max_upload_txt_mb: Number(form.max_upload_txt_mb),
         max_upload_epub_mb: Number(form.max_upload_epub_mb),
         max_upload_other_mb: Number(form.max_upload_other_mb),
+        import_upload_concurrency: Number(form.import_upload_concurrency),
+        auto_enrich_enabled: form.auto_enrich_enabled === 'true',
+        auto_enrich_interval_minutes: Number(form.auto_enrich_interval_minutes),
+        auto_enrich_batch_size: Number(form.auto_enrich_batch_size),
+        ai_audit_use_ai: form.ai_audit_use_ai === 'true',
+        ai_audit_batch_size: Number(form.ai_audit_batch_size),
         search_mode: form.search_mode,
         open_api_enabled: form.open_api_enabled === 'true',
         open_api_key: form.open_api_key,
+        open_api_rate_limit: Number(form.open_api_rate_limit),
+        alert_webhook_url: form.alert_webhook_url,
         cors_origins: form.cors_origins,
         auto_publish_threshold: Number(form.auto_publish_threshold),
         download_enabled: form.download_enabled,
@@ -150,6 +212,29 @@ export function SettingsPage() {
       await queryClient.invalidateQueries({ queryKey: ['admin'] });
     },
     onError: error => toast.error(error instanceof Error ? error.message : '保存失败')
+  });
+
+  const scheduleStatus = useQuery({
+    queryKey: ['admin', 'auto-enrich-status'],
+    queryFn: () =>
+      api<{
+        enabled: boolean;
+        intervalMinutes: number;
+        batchSize: number;
+        lastRun: number;
+        pending: number;
+        providersEnabled: boolean;
+      }>('/api/admin/auto-enrich/status'),
+    refetchInterval: 30_000
+  });
+
+  const runEnrichNow = useMutation({
+    mutationFn: () => postJson<{ scheduled: number }>('/api/admin/auto-enrich/run-now'),
+    onSuccess: async result => {
+      toast.success(`已入队 ${result.scheduled} 本补全任务`);
+      await queryClient.invalidateQueries({ queryKey: ['admin'] });
+    },
+    onError: error => toast.error(error instanceof Error ? error.message : '触发失败')
   });
 
   const testAi = useMutation({
@@ -264,7 +349,7 @@ export function SettingsPage() {
                 onChange={event => setForm({ ...form, auto_publish_threshold: event.target.value })}
               />
             </Field>
-            <div className="grid gap-3 sm:grid-cols-3">
+            <div className="grid gap-3 sm:grid-cols-2 xl:grid-cols-4">
               <Field label="TXT 上限（MB）" hint="默认 30">
                 <Input
                   type="number"
@@ -290,6 +375,15 @@ export function SettingsPage() {
                   max={100}
                   value={form.max_upload_other_mb}
                   onChange={event => setForm({ ...form, max_upload_other_mb: event.target.value })}
+                />
+              </Field>
+              <Field label="导入并发数" hint="1-8；同时上传的文件数，默认 2，批量初始化时可调高">
+                <Input
+                  type="number"
+                  min={1}
+                  max={8}
+                  value={form.import_upload_concurrency}
+                  onChange={event => setForm({ ...form, import_upload_concurrency: event.target.value })}
                 />
               </Field>
             </div>
@@ -477,7 +571,7 @@ export function SettingsPage() {
               />
             </Field>
 
-            <Field label="元数据抓取源" hint="仅可信源，逗号分隔，顺序即优先级：qidian,douban,baike">
+            <Field label="元数据抓取源" hint="仅可信源，逗号分隔，顺序即优先级；填 none 关闭抓取（大批量导入可先入库，之后再重跑补全）">
               <Input value={form.metadata_providers} onChange={event => setForm({ ...form, metadata_providers: event.target.value })} />
             </Field>
 
@@ -518,6 +612,105 @@ export function SettingsPage() {
                 />
               </Field>
             </div>
+          </div>
+        </AdminPanel>
+
+        <AdminPanel title="定时补全与 AI 整理">
+          <div className="space-y-4">
+            <p className="text-[11px] leading-relaxed text-ink-300">
+              大批量导入时可以先把「元数据抓取源」设为 none 快速入库，再开启这里的定时补全，让系统按间隔分批抓取，
+              避免实时并发过高被外部站点限流。补全只处理「已解析出章节、但从未抓过元数据」的书。
+            </p>
+            <label className="flex items-center justify-between gap-4 rounded-xl border border-ink-900/10 bg-white/40 px-4 py-3">
+              <span>
+                <span className="block text-sm font-medium text-ink-900">启用定时补全</span>
+                <span className="mt-0.5 block text-[11px] text-ink-300">
+                  每 15 分钟检查一次是否到点；抓取源为 none 时自动跳过
+                </span>
+              </span>
+              <input
+                type="checkbox"
+                checked={form.auto_enrich_enabled === 'true'}
+                onChange={event =>
+                  setForm({ ...form, auto_enrich_enabled: event.target.checked ? 'true' : 'false' })
+                }
+                className="h-4 w-4"
+              />
+            </label>
+            <div className="grid gap-3 sm:grid-cols-2">
+              <Field label="补全间隔（分钟）" hint="15-1440，默认 30">
+                <Input
+                  type="number"
+                  min={15}
+                  max={1440}
+                  value={form.auto_enrich_interval_minutes}
+                  onChange={event => setForm({ ...form, auto_enrich_interval_minutes: event.target.value })}
+                />
+              </Field>
+              <Field label="每次补全本数" hint="1-200，默认 50；每轮最多入队这么多本">
+                <Input
+                  type="number"
+                  min={1}
+                  max={200}
+                  value={form.auto_enrich_batch_size}
+                  onChange={event => setForm({ ...form, auto_enrich_batch_size: event.target.value })}
+                />
+              </Field>
+            </div>
+            <label className="flex items-center justify-between gap-4 rounded-xl border border-ink-900/10 bg-white/40 px-4 py-3">
+              <span>
+                <span className="block text-sm font-medium text-ink-900">AI 查重时调用模型确认</span>
+                <span className="mt-0.5 block text-[11px] text-ink-300">
+                  规则拿不准的书名（错别字、多字少字、版本后缀）交给 AI 判断；关闭则只保留规则结果
+                </span>
+              </span>
+              <input
+                type="checkbox"
+                checked={form.ai_audit_use_ai === 'true'}
+                onChange={event => setForm({ ...form, ai_audit_use_ai: event.target.checked ? 'true' : 'false' })}
+                className="h-4 w-4"
+              />
+            </label>
+            <Field label="AI 整理每次扫描本数" hint="1-500，默认 100；分批扫描，避免单次任务过长">
+              <Input
+                type="number"
+                min={1}
+                max={500}
+                value={form.ai_audit_batch_size}
+                onChange={event => setForm({ ...form, ai_audit_batch_size: event.target.value })}
+              />
+            </Field>
+            {scheduleStatus.data ? (
+              <div className="rounded-xl border border-ink-900/10 bg-white/40 px-4 py-3 text-xs">
+                <div className="flex flex-wrap items-center gap-x-4 gap-y-1 text-ink-500">
+                  <span>
+                    待补全 <b className="text-ink-900">{scheduleStatus.data.pending}</b> 本
+                  </span>
+                  <span>
+                    上次调度{' '}
+                    <b className="text-ink-900">
+                      {scheduleStatus.data.lastRun
+                        ? new Date(scheduleStatus.data.lastRun).toLocaleString()
+                        : '从未执行'}
+                    </b>
+                  </span>
+                  <span className={scheduleStatus.data.providersEnabled ? 'text-jade' : 'text-red-600'}>
+                    抓取源{scheduleStatus.data.providersEnabled ? '已启用' : '已关闭（none）'}
+                  </span>
+                </div>
+                <div className="mt-2">
+                  <Button
+                    variant="ghost"
+                    size="sm"
+                    loading={runEnrichNow.isPending}
+                    onClick={() => runEnrichNow.mutate()}
+                    disabled={!scheduleStatus.data.providersEnabled}
+                  >
+                    立即补全一批（{scheduleStatus.data.batchSize} 本）
+                  </Button>
+                </div>
+              </div>
+            ) : null}
           </div>
         </AdminPanel>
 
@@ -562,12 +755,62 @@ export function SettingsPage() {
             <Field label="API Key" hint="留空表示公开只读；填写后调用方需带 X-API-Key">
               <Input value={form.open_api_key} onChange={event => setForm({ ...form, open_api_key: event.target.value })} />
             </Field>
+            <Field label="限流（次/分钟/IP）" hint="默认 120；填 0 关闭限流">
+              <Input
+                type="number"
+                min={0}
+                max={10000}
+                value={form.open_api_rate_limit}
+                onChange={event => setForm({ ...form, open_api_rate_limit: event.target.value })}
+              />
+            </Field>
             <Field label="CORS 允许来源" hint="逗号分隔，例如 https://atlas.wort.uk">
               <Input value={form.cors_origins} onChange={event => setForm({ ...form, cors_origins: event.target.value })} />
             </Field>
             <p className="text-[11px] text-ink-300">
-              接口：<code>/api/open/v1/search?q=关键词</code>，OpenSearch 描述：<code>/opensearch.xml</code>
+              接口：<code>/api/open/v1/search?q=关键词</code>、<code>/api/open/v1/books?updated_since=毫秒</code>，
+              OpenSearch 描述：<code>/opensearch.xml</code>
             </p>
+          </div>
+        </AdminPanel>
+
+        <AdminPanel title="备份与恢复">
+          <div className="space-y-4">
+            <p className="text-[11px] leading-relaxed text-ink-300">
+              导出 D1 元数据（书籍、作者、分类、标签、设置）。R2 原文与封面需用对象存储工具另行备份。
+              恢复采用「忽略已存在记录」的方式补齐，不会覆盖现有数据。
+            </p>
+            <div className="flex flex-wrap items-center gap-2">
+              <Button onClick={exportBackup}>导出备份 JSON</Button>
+              <label className="btn-ghost btn-sm cursor-pointer">
+                <input
+                  type="file"
+                  accept="application/json"
+                  className="hidden"
+                  onChange={event => {
+                    const file = event.target.files?.[0];
+                    if (file) void restoreBackup(file);
+                    event.target.value = '';
+                  }}
+                />
+                {restoring ? '恢复中…' : '导入备份'}
+              </label>
+            </div>
+          </div>
+        </AdminPanel>
+
+        <AdminPanel title="通知">
+          <div className="space-y-4">
+            <Field
+              label="任务告警 Webhook"
+              hint="留空关闭；任务僵死或进入死信时，向该地址 POST JSON（type/at/health）"
+            >
+              <Input
+                value={form.alert_webhook_url}
+                onChange={event => setForm({ ...form, alert_webhook_url: event.target.value })}
+                placeholder="https://example.com/hooks/inkseek"
+              />
+            </Field>
           </div>
         </AdminPanel>
       </div>

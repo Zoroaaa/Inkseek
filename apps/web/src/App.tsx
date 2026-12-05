@@ -1,5 +1,6 @@
 import { lazy, Suspense, type ReactNode } from 'react';
 import { createBrowserRouter, Navigate, RouterProvider } from 'react-router-dom';
+import { ErrorBoundary } from './components/ErrorBoundary';
 import { LoadingBlock } from './components/ui/State';
 import { PublicLayout } from './components/layout/PublicLayout';
 import { AdminLayout } from './components/layout/AdminLayout';
@@ -47,6 +48,9 @@ const SettingsPage = lazy(() =>
   import('./pages/admin/SettingsPage').then(module => ({ default: module.SettingsPage }))
 );
 const AuditPage = lazy(() => import('./pages/admin/AuditPage').then(module => ({ default: module.AuditPage })));
+const AiAuditPage = lazy(() =>
+  import('./pages/admin/AiAuditPage').then(module => ({ default: module.AiAuditPage }))
+);
 
 function Standalone({ children }: { children: ReactNode }) {
   return (
@@ -111,6 +115,7 @@ const router = createBrowserRouter([
       { path: 'taxonomy', element: <TaxonomyPage /> },
       { path: 'sources', element: <SourcesPage /> },
       { path: 'jobs', element: <JobsPage /> },
+      { path: 'ai-audit', element: <AiAuditPage /> },
       { path: 'settings', element: <SettingsPage /> },
       { path: 'audit', element: <AuditPage /> }
     ]
@@ -118,5 +123,9 @@ const router = createBrowserRouter([
 ]);
 
 export function App() {
-  return <RouterProvider router={router} />;
+  return (
+    <ErrorBoundary>
+      <RouterProvider router={router} />
+    </ErrorBoundary>
+  );
 }

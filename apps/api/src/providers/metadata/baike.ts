@@ -2,6 +2,7 @@ import type { Env } from '../../types';
 import { getSettings, settingBool, settingNumber } from '../../repositories/settings';
 import { absoluteUrl, cleanText, decodeEntities, firstMatch, stripFootnotes, stripTags } from '../../lib/text';
 import { renderHtml, type RenderOptions } from '../render';
+import { throttleForUrl, withThrottle } from '../../lib/throttle';
 import { scoreCandidate, trimDescription, type MetadataQuery, type MetadataResult } from './types';
 
 const ORIGIN = 'https://baike.baidu.com';
@@ -16,18 +17,20 @@ interface FetchOutcome {
   error: string;
 }
 
-async function fetchDirect(url: string): Promise<FetchOutcome> {
+async function fetchDirect(env: Env, url: string): Promise<FetchOutcome> {
   try {
-    const response = await fetch(url, {
-      redirect: 'follow',
-      headers: {
-        'User-Agent': UA,
-        Accept: 'text/html,application/xhtml+xml',
-        'Accept-Language': 'zh-CN,zh;q=0.9',
-        Referer: `${ORIGIN}/`
-      },
-      signal: AbortSignal.timeout(12_000)
-    });
+    const response = await withThrottle(env, url, throttleForUrl(url), () =>
+      fetch(url, {
+        redirect: 'follow',
+        headers: {
+          'User-Agent': UA,
+          Accept: 'text/html,application/xhtml+xml',
+          'Accept-Language': 'zh-CN,zh;q=0.9',
+          Referer: `${ORIGIN}/`
+        },
+        signal: AbortSignal.timeout(12_000)
+      })
+    );
     const html = await response.text();
     if (!response.ok) return { html: null, error: `HTTP ${response.status}` };
     if (html.length < 2000) return { html: null, error: `HTTP ${response.status} 内容过短（${html.length} 字节）` };
@@ -38,7 +41,7 @@ async function fetchDirect(url: string): Promise<FetchOutcome> {
 }
 
 async function fetchBaike(env: Env, url: string, useBrowser: boolean, options: RenderOptions): Promise<FetchOutcome> {
-  const direct = await fetchDirect(url);
+  const direct = await fetchDirect(env, url);
   if (direct.html) return direct;
   if (!useBrowser || !env.BROWSER) return direct;
   try {

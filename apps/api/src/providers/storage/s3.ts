@@ -61,7 +61,7 @@ export async function listS3Objects(
   if (cursor) params.set('continuation-token', cursor);
 
   const url = buildObjectUrl(config, '', `?${params.toString()}`);
-  const response = await client(config).fetch(url, { method: 'GET' });
+  const response = await client(config).fetch(url, { method: 'GET', signal: AbortSignal.timeout(30_000) });
   if (!response.ok) {
     const text = await response.text();
     throw new Error(`S3 ListObjectsV2 HTTP ${response.status}: ${text.slice(0, 200)}`);
@@ -86,7 +86,10 @@ export async function listS3Objects(
 }
 
 export async function getS3Object(config: S3Config, key: string): Promise<Response> {
-  const response = await client(config).fetch(buildObjectUrl(config, key), { method: 'GET' });
+  const response = await client(config).fetch(buildObjectUrl(config, key), {
+    method: 'GET',
+    signal: AbortSignal.timeout(60_000)
+  });
   if (!response.ok) throw new Error(`S3 GET HTTP ${response.status}`);
   return response;
 }

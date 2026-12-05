@@ -1,5 +1,5 @@
 import type { Env, JobMessage, JobType } from '../types';
-import { createJob } from '../repositories/jobs';
+import { createJob, markJobDead } from '../repositories/jobs';
 
 export async function enqueueJob(
   env: Env,
@@ -8,7 +8,14 @@ export async function enqueueJob(
   runAt: number | null = null
 ): Promise<string> {
   const jobId = await createJob(env.DB, type, payload as Record<string, unknown>, runAt);
-  await env.JOBS.send({ jobId, type, ...payload });
+  try {
+    await env.JOBS.send({ jobId, type, ...payload });
+  } catch (error) {
+    const message = error instanceof Error ? error.message : '未知错误';
+    // 消息没有进队列就不会有人消费，直接标记为 dead，避免任务永久停在 queued
+    await markJobDead(env.DB, jobId, `入队失败：${message}`);
+    throw error;
+  }
   return jobId;
 }
 

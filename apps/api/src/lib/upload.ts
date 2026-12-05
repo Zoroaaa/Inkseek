@@ -6,6 +6,7 @@ export interface UploadPayload {
   bytes: Uint8Array;
   hash?: string;
   mime?: string;
+  batchId?: string;
 }
 
 function safeDecode(value: string): string {
@@ -27,11 +28,14 @@ export async function readUpload(c: Context): Promise<UploadPayload> {
     }
     const upload = file as File;
     const hash = typeof body['hash'] === 'string' ? body['hash'] : undefined;
+    const batchId =
+      typeof body['batchId'] === 'string' ? body['batchId'] : c.req.header('x-batch-id') || undefined;
     return {
       filename: upload.name || safeDecode(c.req.header('x-file-name') || 'upload.txt'),
       bytes: new Uint8Array(await upload.arrayBuffer()),
       hash,
-      mime: upload.type || undefined
+      mime: upload.type || undefined,
+      batchId
     };
   }
 
@@ -43,6 +47,7 @@ export async function readUpload(c: Context): Promise<UploadPayload> {
     filename: safeDecode(filename),
     bytes,
     hash: c.req.header('x-file-hash') || undefined,
-    mime: c.req.header('x-file-type') || undefined
+    mime: c.req.header('x-file-type') || undefined,
+    batchId: c.req.header('x-batch-id') || undefined
   };
 }

@@ -33,13 +33,18 @@ export async function createJob(
   return id;
 }
 
+/** 任务租约：执行中的任务超过该时长视为 Worker 已崩溃，允许被重新领取。 */
+export const JOB_LEASE_MS = 10 * 60 * 1000;
+
 export async function claimJob(db: D1Database, id: string): Promise<JobRow | null> {
+  const now = Date.now();
   const result = await db
     .prepare(
       `UPDATE jobs SET status = 'running', attempts = attempts + 1, started_at = ?, updated_at = ?
-       WHERE id = ? AND status = 'queued' AND attempts < max_attempts`
+       WHERE id = ? AND attempts < max_attempts
+         AND (status = 'queued' OR (status = 'running' AND COALESCE(started_at, 0) < ?))`
     )
-    .bind(Date.now(), Date.now(), id)
+    .bind(now, now, id, now - JOB_LEASE_MS)
     .run();
   if (!result.meta.changes) return null;
   return getJob(db, id);
@@ -100,6 +105,62 @@ export async function listFailedJobs(db: D1Database, limit = 6): Promise<JobRow[
     .bind(limit)
     .all<JobRow>();
   return rows.results;
+}
+
+/** 直接判定为不可恢复失败，用于入队失败等无法靠重试恢复的场景。 */
+export async function markJobDead(db: D1Database, id: string, error: string): Promise<void> {
+  await db
+    .prepare("UPDATE jobs SET status = 'dead', last_error = ?, finished_at = ?, updated_at = ? WHERE id = ?")
+    .bind(error.slice(0, 1000), Date.now(), Date.now(), id)
+    .run();
+}
+
+/**
+ * 回收执行超时的任务：达到最大尝试次数的转 dead，其余重新排队。
+ * 返回需要重新投递到队列的任务，调用方负责 send。
+ */
+export async function recoverStaleJobs(db: D1Database, staleBefore: number): Promise<JobRow[]> {
+  const stale = await db
+    .prepare("SELECT * FROM jobs WHERE status = 'running' AND COALESCE(started_at, 0) < ?")
+    .bind(staleBefore)
+    .all<JobRow>();
+  const requeue: JobRow[] = [];
+  for (const job of stale.results) {
+    const exhausted = job.attempts >= job.max_attempts;
+    await db
+      .prepare(
+        "UPDATE jobs SET status = ?, last_error = COALESCE(last_error, '执行超时，已自动回收'), finished_at = ?, updated_at = ? WHERE id = ?"
+      )
+      .bind(exhausted ? 'dead' : 'queued', exhausted ? Date.now() : null, Date.now(), job.id)
+      .run();
+    if (!exhausted) requeue.push(job);
+  }
+  return requeue;
+}
+
+export async function jobHealth(db: D1Database, staleBefore: number): Promise<{
+  queued: number;
+  running: number;
+  dead: number;
+  stale: number;
+}> {
+  const row = await db
+    .prepare(
+      `SELECT
+         SUM(CASE WHEN status = 'queued' THEN 1 ELSE 0 END) AS queued,
+         SUM(CASE WHEN status = 'running' THEN 1 ELSE 0 END) AS running,
+         SUM(CASE WHEN status = 'dead' THEN 1 ELSE 0 END) AS dead,
+         SUM(CASE WHEN status = 'running' AND COALESCE(started_at, 0) < ? THEN 1 ELSE 0 END) AS stale
+       FROM jobs`
+    )
+    .bind(staleBefore)
+    .first<{ queued: number | null; running: number | null; dead: number | null; stale: number | null }>();
+  return {
+    queued: row?.queued || 0,
+    running: row?.running || 0,
+    dead: row?.dead || 0,
+    stale: row?.stale || 0
+  };
 }
 
 export async function retryJob(db: D1Database, id: string): Promise<void> {

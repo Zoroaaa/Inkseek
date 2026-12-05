@@ -2,6 +2,7 @@ import type { Env } from '../../types';
 import { getSettings, settingBool, settingNumber } from '../../repositories/settings';
 import { fetchText, firstMatch, cleanText } from '../../lib/text';
 import { renderHtml, renderText, type RenderOptions } from '../render';
+import { throttleForUrl, withThrottle } from '../../lib/throttle';
 import { scoreCandidate, trimDescription, type MetadataQuery, type MetadataResult } from './types';
 
 interface DoubanSuggestion {
@@ -47,16 +48,18 @@ async function fetchSuggestions(
   options: RenderOptions
 ): Promise<{ items: DoubanSuggestion[]; error: string }> {
   try {
-    const response = await fetch(url, {
-      headers: {
-        'User-Agent':
-          'Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/124.0 Safari/537.36',
-        Accept: 'application/json',
-        Referer: 'https://book.douban.com/',
-        Cookie: `bid=${randomBid()}`
-      },
-      signal: AbortSignal.timeout(10_000)
-    });
+    const response = await withThrottle(env, url, throttleForUrl(url), () =>
+      fetch(url, {
+        headers: {
+          'User-Agent':
+            'Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/124.0 Safari/537.36',
+          Accept: 'application/json',
+          Referer: 'https://book.douban.com/',
+          Cookie: `bid=${randomBid()}`
+        },
+        signal: AbortSignal.timeout(10_000)
+      })
+    );
     if (!response.ok) throw new Error(`HTTP ${response.status}`);
     const items = (await response.json()) as DoubanSuggestion[];
     return { items: Array.isArray(items) ? items : [], error: '' };
@@ -123,11 +126,14 @@ export async function searchDouban(env: Env, query: MetadataQuery): Promise<Meta
   let rating: number | null = null;
 
   if (item.url) {
+    const detailUrl = item.url;
     let html = '';
-    const page = await fetchText(item.url, { headers: { Referer: 'https://book.douban.com/' } }, 12_000, 0);
+    const page = await withThrottle(env, detailUrl, throttleForUrl(detailUrl), () =>
+      fetchText(detailUrl, { headers: { Referer: 'https://book.douban.com/' } }, 12_000, 0)
+    );
     if (page.ok) html = page.text;
     else if (useBrowser && env.BROWSER) {
-      html = await renderHtml(env, item.url, renderOptions).catch(() => '');
+      html = await renderHtml(env, detailUrl, renderOptions).catch(() => '');
     }
     if (html) {
       const ogDescription =

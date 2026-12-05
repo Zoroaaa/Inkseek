@@ -1,5 +1,6 @@
 import puppeteer, { type BrowserWorker, type Page } from '@cloudflare/puppeteer';
 import type { Env } from '../types';
+import { BROWSER_THROTTLE, tryThrottle } from '../lib/throttle';
 
 const UA =
   'Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/124.0 Safari/537.36';
@@ -39,23 +40,31 @@ async function withPage<T>(
   const limit = Math.max(1, Math.min(10, options.concurrency ?? 8));
   const waitMs = Math.max(500, Math.min(10_000, options.waitMs ?? 1000));
   await acquireSlot(limit);
-  let browser: Awaited<ReturnType<typeof puppeteer.launch>> | null = null;
   try {
-    browser = await puppeteer.launch(env.BROWSER as BrowserWorker);
-    const page = await browser.newPage();
-    await page.setUserAgent(UA);
-    await page.goto(url, { waitUntil: 'domcontentloaded', timeout: 25_000 });
-    // JS 探针通常会重载页面；等正文出现，避免抓到 300 字节的挑战页
-    await page
-      .waitForFunction(() => document.body && document.body.innerText.trim().length > 200, {
-        timeout: 10_000,
-        polling: 500
-      })
-      .catch(() => undefined);
-    await new Promise(resolve => setTimeout(resolve, waitMs));
-    return await read(page);
+    // 跨 isolate 的账号级预算：并发 + 每小时次数，超预算直接跳过，避免 7000 本批量导入被渲染拖死
+    const slot = await tryThrottle(env, 'browser', BROWSER_THROTTLE, async () => {
+      let browser: Awaited<ReturnType<typeof puppeteer.launch>> | null = null;
+      try {
+        browser = await puppeteer.launch(env.BROWSER as BrowserWorker);
+        const page = await browser.newPage();
+        await page.setUserAgent(UA);
+        await page.goto(url, { waitUntil: 'domcontentloaded', timeout: 25_000 });
+        // JS 探针通常会重载页面；等正文出现，避免抓到 300 字节的挑战页
+        await page
+          .waitForFunction(() => document.body && document.body.innerText.trim().length > 200, {
+            timeout: 10_000,
+            polling: 500
+          })
+          .catch(() => undefined);
+        await new Promise(resolve => setTimeout(resolve, waitMs));
+        return await read(page);
+      } finally {
+        if (browser) await browser.close().catch(() => undefined);
+      }
+    });
+    if (!slot.acquired) throw new Error('浏览器渲染配额已用尽，跳过本次渲染');
+    return slot.value as T;
   } finally {
-    if (browser) await browser.close().catch(() => undefined);
     releaseSlot();
   }
 }

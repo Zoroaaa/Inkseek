@@ -111,15 +111,39 @@ export async function seoReadHandler(c: Context<AppEnv>): Promise<Response> {
 }
 
 export async function sitemapHandler(c: Context<AppEnv>): Promise<Response> {
-  const rows = await c.env.DB.prepare(
-    "SELECT id, updated_at FROM books WHERE status = 'published' AND merged_into IS NULL ORDER BY published_at DESC LIMIT 50000"
-  ).all<{ id: string; updated_at: number }>();
-  const urls = rows.results
-    .map(row => {
-      const lastmod = new Date(row.updated_at).toISOString();
-      return `<url><loc>${escapeHtml(`${c.env.SITE_URL}/book/${row.id}`)}</loc><lastmod>${lastmod}</lastmod><changefreq>weekly</changefreq></url>`;
-    })
-    .join('\n');
+  const published = "b.status = 'published' AND b.merged_into IS NULL";
+  const [books, categories, tags, authors] = await Promise.all([
+    c.env.DB.prepare(
+      "SELECT id, updated_at FROM books WHERE status = 'published' AND merged_into IS NULL ORDER BY published_at DESC LIMIT 50000"
+    ).all<{ id: string; updated_at: number }>(),
+    c.env.DB.prepare(
+      `SELECT c.slug FROM categories c WHERE EXISTS (SELECT 1 FROM books b WHERE b.category_id = c.id AND ${published})`
+    ).all<{ slug: string }>(),
+    c.env.DB.prepare(
+      `SELECT t.slug FROM tags t WHERE EXISTS (
+         SELECT 1 FROM book_tags bt JOIN books b ON b.id = bt.book_id WHERE bt.tag_id = t.id AND ${published}
+       )`
+    ).all<{ slug: string }>(),
+    c.env.DB.prepare(
+      `SELECT a.id FROM authors a WHERE EXISTS (SELECT 1 FROM books b WHERE b.author_id = a.id AND ${published})`
+    ).all<{ id: string }>()
+  ]);
+
+  const bookUrls = books.results.map(row => {
+    const lastmod = new Date(row.updated_at).toISOString();
+    return `<url><loc>${escapeHtml(`${c.env.SITE_URL}/book/${row.id}`)}</loc><lastmod>${lastmod}</lastmod><changefreq>weekly</changefreq></url>`;
+  });
+  const categoryUrls = categories.results.map(row =>
+    `<url><loc>${escapeHtml(`${c.env.SITE_URL}/category/${row.slug}`)}</loc><changefreq>weekly</changefreq></url>`
+  );
+  const tagUrls = tags.results.map(row =>
+    `<url><loc>${escapeHtml(`${c.env.SITE_URL}/tag/${row.slug}`)}</loc><changefreq>weekly</changefreq></url>`
+  );
+  const authorUrls = authors.results.map(row =>
+    `<url><loc>${escapeHtml(`${c.env.SITE_URL}/author/${row.id}`)}</loc><changefreq>weekly</changefreq></url>`
+  );
+
+  const urls = [...bookUrls, ...categoryUrls, ...tagUrls, ...authorUrls].join('\n');
   const xml = `<?xml version="1.0" encoding="UTF-8"?>
 <urlset xmlns="http://www.sitemaps.org/schemas/sitemap/0.9">
 <url><loc>${escapeHtml(c.env.SITE_URL)}/</loc><changefreq>daily</changefreq></url>

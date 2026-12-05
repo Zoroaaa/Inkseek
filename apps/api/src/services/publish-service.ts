@@ -5,16 +5,18 @@ import {
   getBookRow,
   rowLocks,
   setBookAliases,
+  setBooksStatusByIds,
   setBookStatus,
   updateBookCover,
   updateBookRow
 } from '../repositories/books';
+import { deleteBookSearchBatch } from '../repositories/search-index';
 import { ensureAuthor } from '../repositories/authors';
 import { selectCoverCandidate } from '../repositories/covers';
 import { setBookTagsByName } from '../repositories/taxonomy';
 import { removeBookIndex, indexBook } from './index-service';
 import { enqueueEnrich, enqueueIndex, enqueueJob, enqueueParse } from './jobs';
-import { clearDerived } from '../pipelines/derived';
+import { clearDerived, readManifest } from '../pipelines/derived';
 import { uploadCoverBytes } from '../providers/covers';
 import { logAudit } from '../repositories/audit';
 import { normalizeStyles } from '../lib/style-mapper';
@@ -32,18 +34,61 @@ async function deleteR2Prefix(env: Env, bucket: R2Bucket, prefix: string): Promi
 export async function publishBook(env: Env, id: string, actorId?: string): Promise<void> {
   const book = await getBookRow(env.DB, id);
   if (!book) throw new AppError('NOT_FOUND');
+  // 没有解析出章节的书发布后前台无法阅读，先拦下来
+  const manifest = await readManifest(env, id);
+  if (!manifest || !manifest.chapterCount) {
+    throw new AppError('BAD_REQUEST', '书籍尚未解析出章节，无法发布；请先重新解析');
+  }
   await setBookStatus(env.DB, id, 'published', { publishedAt: Date.now() });
   await indexBook(env, id);
   await logAudit(env.DB, { actorId, action: 'book.publish', targetType: 'book', targetId: id });
 }
 
-export async function hideBook(env: Env, id: string): Promise<void> {
+export async function hideBook(env: Env, id: string, actorId?: string): Promise<void> {
   await setBookStatus(env.DB, id, 'hidden');
+  await logAudit(env.DB, { actorId, action: 'book.hide', targetType: 'book', targetId: id });
 }
 
-export async function archiveBook(env: Env, id: string): Promise<void> {
+export async function archiveBook(env: Env, id: string, actorId?: string): Promise<void> {
   await setBookStatus(env.DB, id, 'archived');
   await removeBookIndex(env, id);
+  await logAudit(env.DB, { actorId, action: 'book.archive', targetType: 'book', targetId: id });
+}
+
+/** 批次发布：批量 UPDATE，跳过未解析出章节的书；搜索状态由查询侧过滤，无需逐本重建索引。 */
+export async function publishBooksBatch(
+  env: Env,
+  ids: string[],
+  actorId?: string
+): Promise<{ published: number; skipped: number }> {
+  const published = await setBooksStatusByIds(env.DB, ids, 'published', {
+    publishedAt: Date.now(),
+    requireChapters: true
+  });
+  await logAudit(env.DB, {
+    actorId,
+    action: 'book.publish_batch',
+    targetType: 'book',
+    detail: { requested: ids.length, published, skipped: ids.length - published }
+  });
+  return { published, skipped: ids.length - published };
+}
+
+/** 批次归档（导入回滚）：批量改状态并清理搜索索引，保留原始数据以便恢复。 */
+export async function archiveBooksBatch(
+  env: Env,
+  ids: string[],
+  actorId?: string
+): Promise<{ archived: number; skipped: number }> {
+  const archived = await setBooksStatusByIds(env.DB, ids, 'archived');
+  await deleteBookSearchBatch(env.DB, ids);
+  await logAudit(env.DB, {
+    actorId,
+    action: 'book.archive_batch',
+    targetType: 'book',
+    detail: { requested: ids.length, archived }
+  });
+  return { archived, skipped: ids.length - archived };
 }
 
 export async function deleteBook(env: Env, id: string, actorId?: string): Promise<void> {
@@ -263,20 +308,31 @@ export async function runBatchAction(
   action: BatchAction,
   actorId?: string
 ): Promise<{ processed: number; failed: Array<{ id: string; error: string }> }> {
+  // 发布/归档/隐藏走批量 SQL：一次处理数百本，避免 200 本逐本写 D1 超时
+  if (action === 'publish') {
+    const result = await publishBooksBatch(env, ids, actorId);
+    return { processed: result.published, failed: [] };
+  }
+  if (action === 'archive') {
+    const result = await archiveBooksBatch(env, ids, actorId);
+    return { processed: result.archived, failed: [] };
+  }
+  if (action === 'hide') {
+    const processed = await setBooksStatusByIds(env.DB, ids, 'hidden');
+    await logAudit(env.DB, {
+      actorId,
+      action: 'book.batch.hide',
+      targetType: 'book',
+      detail: { ids, processed }
+    });
+    return { processed, failed: [] };
+  }
+
   let processed = 0;
   const failed: Array<{ id: string; error: string }> = [];
   for (const id of ids) {
     try {
       switch (action) {
-        case 'publish':
-          await publishBook(env, id, actorId);
-          break;
-        case 'hide':
-          await hideBook(env, id);
-          break;
-        case 'archive':
-          await archiveBook(env, id);
-          break;
         case 'delete':
           await deleteBook(env, id, actorId);
           break;

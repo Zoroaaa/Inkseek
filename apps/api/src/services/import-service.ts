@@ -57,6 +57,7 @@ export async function createBookFromBytes(
     sourcePath?: string | null;
     sourceMeta?: Record<string, unknown>;
     providedHash?: string;
+    batchId?: string | null;
   }
 ): Promise<ImportResult> {
   const filename = sanitizeFilename(input.filename);
@@ -76,7 +77,8 @@ export async function createBookFromBytes(
       sourcePath: input.sourcePath,
       fileHash: hash,
       status: 'duplicate',
-      evidence: { reason: 'same_hash' }
+      evidence: { reason: 'same_hash' },
+      batchId: input.batchId
     });
     return { duplicate: true, bookId: duplicate.id, importId: importItem.id, format };
   }
@@ -129,7 +131,8 @@ export async function createBookFromBytes(
         sourcePath: input.sourcePath,
         fileHash: hash,
         status: 'duplicate',
-        evidence: { reason: 'hash_race' }
+        evidence: { reason: 'hash_race' },
+        batchId: input.batchId
       });
       return { duplicate: true, bookId: raced.id, importId: importItem.id, format };
     }
@@ -143,7 +146,8 @@ export async function createBookFromBytes(
     sourcePath: input.sourcePath,
     fileHash: hash,
     status: 'pending',
-    evidence: { filenameParse: parsed }
+    evidence: { filenameParse: parsed },
+    batchId: input.batchId
   });
 
   try {

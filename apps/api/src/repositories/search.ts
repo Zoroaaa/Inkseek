@@ -1,6 +1,7 @@
 import type { BookRow } from './books';
 import { BOOK_SELECT } from './books-select';
 import { planQuery } from '../lib/search-tokens';
+import { escapeLike } from '../lib/validation';
 
 export interface SearchParams {
   q: string;
@@ -93,12 +94,12 @@ async function searchFts(db: D1Database, params: SearchParams, ftsQuery: string)
 
 export async function searchLike(db: D1Database, params: SearchParams): Promise<{ rows: BookRow[]; total: number }> {
   const filters = buildFilters(params);
-  const like = `%${params.q.replace(/[%_]/g, '')}%`;
+  const like = `%${escapeLike(params.q)}%`;
   const whereParts = [filters.where];
   const bindings = [...filters.bindings];
   if (params.q) {
     whereParts.push(
-      '(b.title LIKE ? OR a.name LIKE ? OR EXISTS (SELECT 1 FROM book_aliases ba WHERE ba.book_id = b.id AND ba.alias LIKE ?) OR b.description LIKE ?)'
+      "(b.title LIKE ? ESCAPE '\\' OR a.name LIKE ? ESCAPE '\\' OR EXISTS (SELECT 1 FROM book_aliases ba WHERE ba.book_id = b.id AND ba.alias LIKE ? ESCAPE '\\') OR b.description LIKE ? ESCAPE '\\')"
     );
     bindings.push(like, like, like, like);
   }
@@ -147,6 +148,31 @@ export async function searchBooks(
   }
 }
 
+/** Open API 增量同步：按 updated_at 升序返回，游标使用上一页最后一本的 updatedAt。 */
+export async function listPublishedForSync(
+  db: D1Database,
+  updatedSince: number,
+  page: number,
+  pageSize: number
+): Promise<{ rows: BookRow[]; total: number }> {
+  const where = ["b.status = 'published'", 'b.merged_into IS NULL'];
+  const bindings: number[] = [];
+  if (updatedSince > 0) {
+    where.push('b.updated_at > ?');
+    bindings.push(updatedSince);
+  }
+  const whereSql = where.join(' AND ');
+  const count = await db
+    .prepare(`SELECT COUNT(*) AS count FROM books b WHERE ${whereSql}`)
+    .bind(...bindings)
+    .first<{ count: number }>();
+  const rows = await db
+    .prepare(`${BOOK_SELECT} WHERE ${whereSql} ORDER BY b.updated_at ASC, b.id ASC LIMIT ? OFFSET ?`)
+    .bind(...bindings, pageSize, (page - 1) * pageSize)
+    .all<BookRow>();
+  return { rows: rows.results, total: count?.count ?? 0 };
+}
+
 export async function listPublished(
   db: D1Database,
   sort: 'latest' | 'popular' | 'random',
@@ -168,18 +194,16 @@ export async function suggestions(
   keyword: string,
   limit = 8
 ): Promise<Array<{ type: 'book' | 'author'; text: string; slug: string }>> {
-  const like = `%${keyword.replace(/[%_]/g, '')}%`;
+  const like = `%${escapeLike(keyword)}%`;
   const books = await db
     .prepare(
-      `SELECT title AS text, id AS slug FROM books WHERE status='published' AND title LIKE ? ORDER BY views DESC LIMIT ?`
+      "SELECT title AS text, id AS slug FROM books WHERE status='published' AND title LIKE ? ESCAPE '\\' ORDER BY views DESC LIMIT ?"
     )
     .bind(like, limit)
     .all<{ text: string; slug: string }>();
   const authors = await db
     .prepare(
-      `SELECT a.name AS text, a.id AS slug FROM authors a
-       JOIN books b ON b.author_id = a.id AND b.status='published'
-       WHERE a.name LIKE ? GROUP BY a.id ORDER BY COUNT(*) DESC LIMIT ?`
+      "SELECT a.name AS text, a.id AS slug FROM authors a JOIN books b ON b.author_id = a.id AND b.status='published' WHERE a.name LIKE ? ESCAPE '\\' GROUP BY a.id ORDER BY COUNT(*) DESC LIMIT ?"
     )
     .bind(like, Math.max(2, Math.floor(limit / 2)))
     .all<{ text: string; slug: string }>();

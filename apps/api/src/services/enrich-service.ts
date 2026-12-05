@@ -330,8 +330,11 @@ export async function processEnrichJob(
 
   const threshold = settingNumber(settings, 'auto_publish_threshold', 0.85);
   const forceReview = options.forceReview === true;
-  const alreadyPublished = book.status === 'published';
-  const alreadyHidden = book.status === 'hidden';
+  // 批次发布/归档可能在 enrich 执行途中发生，重新读一次状态，避免把已发布的书打回待审、或把已归档的书重新上架
+  const freshStatus = (await getBookRow(env.DB, book.id))?.status ?? book.status;
+  if (freshStatus === 'archived') return;
+  const alreadyPublished = freshStatus === 'published';
+  const alreadyHidden = freshStatus === 'hidden';
   let status = book.status;
   let autoPublished = book.auto_published === 1;
   if (!forceReview) {
@@ -339,7 +342,7 @@ export async function processEnrichJob(
       status = 'published';
     } else if (alreadyHidden) {
       status = 'hidden';
-    } else if (title && confidence >= threshold) {
+    } else if (title && confidence >= threshold && book.chapter_count > 0) {
       status = 'published';
       autoPublished = true;
     } else {

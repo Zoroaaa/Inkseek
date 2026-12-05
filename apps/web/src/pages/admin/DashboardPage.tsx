@@ -28,6 +28,12 @@ export function DashboardPage() {
     refetchInterval: 30_000
   });
 
+  const health = useQuery({
+    queryKey: ['admin', 'health'],
+    queryFn: () => api<{ queued: number; running: number; stale: number; dead: number }>('/api/admin/health'),
+    refetchInterval: 30_000
+  });
+
   if (isLoading) return <LoadingBlock label="正在读取书库状态" />;
   if (error || !data) return <ErrorState message="仪表盘加载失败" retry={() => refetch()} />;
 
@@ -109,6 +115,17 @@ export function DashboardPage() {
         </AdminPanel>
 
         <AdminPanel title="失败任务" actions={<Link to="/admin/jobs" className="text-[11px] text-vermilion hover:underline">任务中心</Link>}>
+          {health.data ? (
+            <div
+              className={
+                health.data.stale || health.data.dead
+                  ? 'mb-3 rounded-lg bg-red-50 px-3 py-2 text-[11px] text-red-600'
+                  : 'mb-3 rounded-lg bg-ink-900/[0.03] px-3 py-2 text-[11px] text-ink-300'
+              }
+            >
+              队列 {health.data.queued} · 执行中 {health.data.running} · 僵死 {health.data.stale} · 死信 {health.data.dead}
+            </div>
+          ) : null}
           {data.failedJobs.length ? (
             <div className="space-y-2">
               {data.failedJobs.map(job => (

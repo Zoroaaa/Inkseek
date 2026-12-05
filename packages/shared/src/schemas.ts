@@ -116,10 +116,18 @@ export const settingsSchema = z.object({
   max_upload_txt_mb: z.number().min(1).max(100).optional(),
   max_upload_epub_mb: z.number().min(1).max(100).optional(),
   max_upload_other_mb: z.number().min(1).max(100).optional(),
+  import_upload_concurrency: z.number().int().min(1).max(8).optional(),
+  auto_enrich_enabled: z.boolean().optional(),
+  auto_enrich_interval_minutes: z.number().int().min(15).max(1440).optional(),
+  auto_enrich_batch_size: z.number().int().min(1).max(200).optional(),
+  ai_audit_use_ai: z.boolean().optional(),
+  ai_audit_batch_size: z.number().int().min(1).max(500).optional(),
   metadata_providers: z.string().max(200).optional(),
   search_mode: z.enum(['fts', 'like']).optional(),
   open_api_enabled: z.boolean().optional(),
   open_api_key: z.string().max(120).optional(),
+  open_api_rate_limit: z.number().int().min(0).max(10000).optional(),
+  alert_webhook_url: z.string().max(300).optional(),
   cors_origins: z.string().max(500).optional()
 });
 

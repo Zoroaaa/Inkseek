@@ -1,9 +1,11 @@
 import { uuid } from '../lib/ids';
+import { escapeLike } from '../lib/validation';
 import { updateBookRow } from './books';
 
 export interface ImportRow {
   id: string;
   book_id: string | null;
+  batch_id: string | null;
   filename: string;
   source_type: string;
   source_path: string | null;
@@ -13,6 +15,16 @@ export interface ImportRow {
   evidence: string;
   created_at: number;
   updated_at: number;
+}
+
+export interface ImportBatchRow {
+  batch_id: string;
+  total: number;
+  completed: number;
+  review: number;
+  duplicate: number;
+  failed: number;
+  created_at: number;
 }
 
 export async function createImportItem(
@@ -25,18 +37,20 @@ export async function createImportItem(
     fileHash?: string | null;
     status?: string;
     evidence?: Record<string, unknown>;
+    batchId?: string | null;
   }
-): Promise<ImportRow> {
+): Promise<{ id: string }> {
   const id = uuid();
   const timestamp = Date.now();
   await db
     .prepare(
-      `INSERT INTO import_items (id, book_id, filename, source_type, source_path, file_hash, status, error, evidence, created_at, updated_at)
-       VALUES (?, ?, ?, ?, ?, ?, ?, NULL, ?, ?, ?)`
+      `INSERT INTO import_items (id, book_id, batch_id, filename, source_type, source_path, file_hash, status, error, evidence, created_at, updated_at)
+       VALUES (?, ?, ?, ?, ?, ?, ?, ?, NULL, ?, ?, ?)`
     )
     .bind(
       id,
       input.bookId,
+      input.batchId || null,
       input.filename,
       input.sourceType,
       input.sourcePath || null,
@@ -47,7 +61,8 @@ export async function createImportItem(
       timestamp
     )
     .run();
-  return (await db.prepare('SELECT * FROM import_items WHERE id = ?').bind(id).first<ImportRow>())!;
+  // 调用方只需要 id；不再回读整行，节省一次 D1 读
+  return { id };
 }
 
 export async function updateImportItem(
@@ -79,19 +94,69 @@ export async function updateImportItem(
 
 export async function listImports(
   db: D1Database,
-  input: { page: number; pageSize: number; status?: string }
+  input: { page: number; pageSize: number; status?: string; batchId?: string; q?: string }
 ): Promise<{ rows: ImportRow[]; total: number }> {
-  const where = input.status ? 'WHERE status = ?' : '';
-  const bindings: Array<string | number> = input.status ? [input.status] : [];
+  const where: string[] = [];
+  const bindings: Array<string | number> = [];
+  if (input.status) {
+    where.push('status = ?');
+    bindings.push(input.status);
+  }
+  if (input.batchId) {
+    where.push('batch_id = ?');
+    bindings.push(input.batchId);
+  }
+  if (input.q) {
+    where.push("filename LIKE ? ESCAPE '\\'");
+    bindings.push(`%${escapeLike(input.q)}%`);
+  }
+  const whereSql = where.length ? `WHERE ${where.join(' AND ')}` : '';
   const count = await db
-    .prepare(`SELECT COUNT(*) AS count FROM import_items ${where}`)
+    .prepare(`SELECT COUNT(*) AS count FROM import_items ${whereSql}`)
     .bind(...bindings)
     .first<{ count: number }>();
   const rows = await db
-    .prepare(`SELECT * FROM import_items ${where} ORDER BY created_at DESC LIMIT ? OFFSET ?`)
+    .prepare(`SELECT * FROM import_items ${whereSql} ORDER BY created_at DESC LIMIT ? OFFSET ?`)
     .bind(...bindings, input.pageSize, (input.page - 1) * input.pageSize)
     .all<ImportRow>();
   return { rows: rows.results, total: count?.count ?? 0 };
+}
+
+export async function listImportBatches(db: D1Database, limit = 30): Promise<ImportBatchRow[]> {
+  const rows = await db
+    .prepare(
+      `SELECT batch_id,
+         COUNT(*) AS total,
+         SUM(CASE WHEN status = 'completed' THEN 1 ELSE 0 END) AS completed,
+         SUM(CASE WHEN status = 'review' THEN 1 ELSE 0 END) AS review,
+         SUM(CASE WHEN status = 'duplicate' THEN 1 ELSE 0 END) AS duplicate,
+         SUM(CASE WHEN status = 'failed' THEN 1 ELSE 0 END) AS failed,
+         MIN(created_at) AS created_at
+       FROM import_items
+       WHERE batch_id IS NOT NULL
+       GROUP BY batch_id
+       ORDER BY created_at DESC
+       LIMIT ?`
+    )
+    .bind(limit)
+    .all<ImportBatchRow>();
+  return rows.results;
+}
+
+/** 分批读取整批书籍 id，避免单条 SQL 承载上万个绑定参数。 */
+export async function listBookIdsByBatch(db: D1Database, batchId: string): Promise<string[]> {
+  const output: string[] = [];
+  for (let offset = 0; ; offset += 2000) {
+    const rows = await db
+      .prepare(
+        'SELECT DISTINCT book_id FROM import_items WHERE batch_id = ? AND book_id IS NOT NULL LIMIT ? OFFSET ?'
+      )
+      .bind(batchId, 2000, offset)
+      .all<{ book_id: string }>();
+    output.push(...rows.results.map(row => row.book_id));
+    if (rows.results.length < 2000) break;
+  }
+  return output;
 }
 
 export async function listRecentImports(db: D1Database, limit = 8): Promise<ImportRow[]> {

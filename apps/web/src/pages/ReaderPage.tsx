@@ -31,6 +31,7 @@ export function ReaderPage() {
   const navigate = useNavigate();
   const [tocOpen, setTocOpen] = useState(false);
   const [settingsOpen, setSettingsOpen] = useState(false);
+  const [tocQuery, setTocQuery] = useState('');
   const fontSize = useReaderStore(state => state.fontSize);
   const lineHeight = useReaderStore(state => state.lineHeight);
   const theme = useReaderStore(state => state.theme);
@@ -77,6 +78,23 @@ export function ReaderPage() {
       .map(line => line.trim())
       .filter(Boolean);
   }, [chapterQuery.data?.content]);
+
+  // 大书目录不做全量渲染：无搜索时只显示当前章附近 200 章，有搜索时最多显示 300 条匹配
+  const tocChapters = useMemo(() => {
+    const all = bookQuery.data?.chapters || [];
+    const keyword = tocQuery.trim();
+    if (keyword) return all.filter(chapter => chapter.title.includes(keyword)).slice(0, 300);
+    if (all.length <= 400) return all;
+    return all.slice(Math.max(0, index - 100), Math.min(all.length, index + 100));
+  }, [bookQuery.data?.chapters, tocQuery, index]);
+
+  useEffect(() => {
+    if (!tocOpen) return;
+    const timer = window.setTimeout(() => {
+      document.getElementById(`toc-chapter-${index}`)?.scrollIntoView({ block: 'center' });
+    }, 30);
+    return () => window.clearTimeout(timer);
+  }, [tocOpen, index]);
 
   const themeClass =
     theme === 'dark' ? 'reader-dark' : theme === 'light' ? 'bg-[#fcfbf8] text-ink-900' : 'bg-transparent text-ink-900';
@@ -228,10 +246,27 @@ export function ReaderPage() {
                 <X className="h-4 w-4" />
               </button>
             </div>
+            <div className="border-b border-ink-900/10 px-4 py-3">
+              <input
+                value={tocQuery}
+                onChange={event => setTocQuery(event.target.value)}
+                placeholder="搜索章节标题"
+                className="input input-sm w-full"
+                aria-label="搜索章节标题"
+              />
+              <p className="mt-2 text-[10px] text-ink-300">
+                {tocQuery.trim()
+                  ? `匹配 ${tocChapters.length} 章${tocChapters.length >= 300 ? '（已截断）' : ''}`
+                  : book.chapters.length > 400
+                    ? `共 ${book.chapters.length} 章，显示当前章节附近 200 章`
+                    : `共 ${book.chapters.length} 章`}
+              </p>
+            </div>
             <div className="scrollbar-thin flex-1 overflow-y-auto px-3 py-2">
-              {book.chapters.map(chapter => (
+              {tocChapters.map(chapter => (
                 <button
                   key={chapter.index}
+                  id={`toc-chapter-${chapter.index}`}
                   type="button"
                   onClick={() => {
                     setTocOpen(false);
@@ -246,6 +281,7 @@ export function ReaderPage() {
                   <ChevronRight className="h-3 w-3 shrink-0 opacity-50" />
                 </button>
               ))}
+              {!tocChapters.length ? <p className="py-8 text-center text-xs text-ink-300">没有匹配的章节</p> : null}
             </div>
           </aside>
         </div>

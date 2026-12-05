@@ -11,6 +11,7 @@ import {
   LogOut,
   SearchCheck,
   Settings,
+  Sparkles,
   Tags,
   Upload
 } from 'lucide-react';
@@ -28,6 +29,7 @@ const LINKS = [
   { to: '/admin/taxonomy', label: '分类标签', icon: Tags },
   { to: '/admin/sources', label: '存储与 AI', icon: Boxes },
   { to: '/admin/jobs', label: '任务', icon: History },
+  { to: '/admin/ai-audit', label: 'AI 整理', icon: Sparkles },
   { to: '/admin/settings', label: '设置', icon: Settings },
   { to: '/admin/audit', label: '审计', icon: SearchCheck }
 ];

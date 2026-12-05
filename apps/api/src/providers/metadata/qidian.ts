@@ -2,6 +2,7 @@ import type { Env } from '../../types';
 import { getSettings, settingBool, settingNumber } from '../../repositories/settings';
 import { absoluteUrl, decodeEntities, firstMatch, stripTags } from '../../lib/text';
 import { renderHtml, type RenderOptions } from '../render';
+import { throttleForUrl, withThrottle } from '../../lib/throttle';
 import { scoreCandidate, titleSimilarity, trimDescription, type MetadataQuery, type MetadataResult } from './types';
 
 const MOBILE_ORIGIN = 'https://m.qidian.com';
@@ -34,17 +35,19 @@ interface FetchOutcome {
   error: string;
 }
 
-async function fetchDirect(url: string, ua: string, referer: string): Promise<FetchOutcome> {
+async function fetchDirect(env: Env, url: string, ua: string, referer: string): Promise<FetchOutcome> {
   try {
-    const response = await fetch(url, {
-      headers: {
-        'User-Agent': ua,
-        Accept: 'text/html,application/xhtml+xml',
-        'Accept-Language': 'zh-CN,zh;q=0.9',
-        Referer: referer
-      },
-      signal: AbortSignal.timeout(12_000)
-    });
+    const response = await withThrottle(env, url, throttleForUrl(url), () =>
+      fetch(url, {
+        headers: {
+          'User-Agent': ua,
+          Accept: 'text/html,application/xhtml+xml',
+          'Accept-Language': 'zh-CN,zh;q=0.9',
+          Referer: referer
+        },
+        signal: AbortSignal.timeout(12_000)
+      })
+    );
     const html = await response.text();
     if (!response.ok) return { html: null, error: `HTTP ${response.status}` };
     if (html.length < 1500) return { html: null, error: `HTTP ${response.status} 内容过短（${html.length} 字节，疑似反爬挑战）` };
@@ -63,7 +66,7 @@ async function fetchPage(
   useBrowser: boolean,
   options: RenderOptions
 ): Promise<FetchOutcome> {
-  const direct = await fetchDirect(url, ua, referer);
+  const direct = await fetchDirect(env, url, ua, referer);
   if (direct.html) return direct;
   if (!useBrowser || !env.BROWSER) return direct;
   try {
@@ -163,6 +166,7 @@ async function findBookId(
 
   // 搜索页都被拦截时，用 Bing 索引兜底找书籍 ID
   const bing = await fetchDirect(
+    env,
     `https://www.bing.com/search?q=site%3Aqidian.com%2Fbook+${encodeURIComponent(query.title)}`,
     DESKTOP_UA,
     'https://www.bing.com/'

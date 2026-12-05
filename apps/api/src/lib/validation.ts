@@ -33,3 +33,15 @@ export function getParam(c: Context, name: string): string {
   if (!value) throw new AppError('BAD_REQUEST', `缺少参数 ${name}`);
   return value;
 }
+
+/** 解析整数查询参数：非法值回退默认值，并夹在允许区间内。 */
+export function parseIntParam(value: string | undefined, fallback: number, min: number, max: number): number {
+  const parsed = Number.parseInt(value ?? '', 10);
+  if (!Number.isFinite(parsed)) return fallback;
+  return Math.min(max, Math.max(min, parsed));
+}
+
+/** LIKE 通配符转义，配合 SQL 里的 ESCAPE '\' 使用，避免书名中的 % 和 _ 被当成通配符。 */
+export function escapeLike(value: string): string {
+  return value.replace(/[\\%_]/g, char => `\\${char}`);
+}

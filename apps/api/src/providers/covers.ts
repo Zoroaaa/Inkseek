@@ -1,4 +1,5 @@
 import type { Env } from '../types';
+import { COVER_THROTTLE, withThrottle } from '../lib/throttle';
 
 function escapeXml(value: string): string {
   return value
@@ -69,18 +70,24 @@ export function generateSvgCover(title: string, author: string): string {
 </svg>`;
 }
 
+/** 只接受位图封面。SVG 可以在同源页面执行脚本，任何来源的 SVG 都不允许进公开桶。 */
+const ALLOWED_COVER_MIME = new Set(['image/png', 'image/jpeg', 'image/webp', 'image/gif']);
+
 function extFromMime(mime: string): string {
-  if (mime.includes('png')) return 'png';
-  if (mime.includes('webp')) return 'webp';
-  if (mime.includes('gif')) return 'gif';
-  if (mime.includes('svg')) return 'svg';
+  if (mime === 'image/png') return 'png';
+  if (mime === 'image/webp') return 'webp';
+  if (mime === 'image/gif') return 'gif';
   return 'jpg';
 }
 
 function normalizeMime(raw: string): string {
   const value = raw.split(';')[0]?.trim().toLowerCase() || '';
-  if (value === 'image/jpg') return 'image/jpeg';
+  if (value === 'image/jpg' || value === 'image/pjpeg') return 'image/jpeg';
   return value;
+}
+
+export function isAllowedCoverMime(raw: string): boolean {
+  return ALLOWED_COVER_MIME.has(normalizeMime(raw));
 }
 
 /** 内容哈希作为文件名，同一张图重复抓取会覆盖同一对象、不会产生重复候选 */
@@ -99,13 +106,14 @@ export async function uploadCoverBytes(
   mime: string,
   source: string
 ): Promise<string | null> {
-  if (!mime.startsWith('image/')) return null;
+  const normalized = normalizeMime(mime);
+  if (!ALLOWED_COVER_MIME.has(normalized)) return null;
   if (bytes.byteLength > 6 * 1024 * 1024) return null;
   // 只按内容哈希命名：不同来源的同一张图会落到同一个 key，避免重复候选
-  const key = `covers/${bookId}/${await coverContentHash(bytes)}.${extFromMime(mime)}`;
+  const key = `covers/${bookId}/${await coverContentHash(bytes)}.${extFromMime(normalized)}`;
   await env.MEDIA_PUBLIC.put(key, bytes, {
     httpMetadata: {
-      contentType: mime,
+      contentType: normalized,
       cacheControl: 'public, max-age=31536000, immutable'
     }
   });
@@ -131,19 +139,21 @@ export async function downloadCoverToR2(
           : source === 'baike'
             ? 'https://baike.baidu.com/'
             : undefined;
-    const response = await fetch(url, {
-      headers: {
-        'User-Agent':
-          'Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/124.0 Safari/537.36',
-        Accept: 'image/avif,image/webp,image/apng,image/*,*/*;q=0.8',
-        ...(referer ? { Referer: referer } : {})
-      },
-      signal: AbortSignal.timeout(15_000),
-      redirect: 'follow'
-    });
+    const response = await withThrottle(env, url, COVER_THROTTLE, () =>
+      fetch(url, {
+        headers: {
+          'User-Agent':
+            'Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/124.0 Safari/537.36',
+          Accept: 'image/avif,image/webp,image/apng,image/*,*/*;q=0.8',
+          ...(referer ? { Referer: referer } : {})
+        },
+        signal: AbortSignal.timeout(15_000),
+        redirect: 'follow'
+      })
+    );
     if (!response.ok) return null;
     const mime = normalizeMime(response.headers.get('content-type') || '');
-    if (!mime.startsWith('image/')) return null;
+    if (!ALLOWED_COVER_MIME.has(mime)) return null;
     const length = Number(response.headers.get('content-length') || '0');
     if (length > 6 * 1024 * 1024) return null;
     const bytes = new Uint8Array(await response.arrayBuffer());

@@ -59,10 +59,10 @@
     "consumers": [
       {
         "queue": "inkseek-jobs",
-        "max_batch_size": 5,
-        "max_batch_timeout": 5,
+        "max_batch_size": 12,
+        "max_batch_timeout": 10,
         "max_retries": 3,
-        "max_concurrency": 3,
+        "max_concurrency": 10,
         "dead_letter_queue": "inkseek-jobs-dlq"
       }
     ]
@@ -74,7 +74,8 @@
     "binding": "BROWSER"
   },
   "triggers": {
-    "crons": ["17 */6 * * *"]
+    // 17 */6 * * *：日常清理；*/15 * * * *：定时补全调度（是否真正执行由后台配置的间隔决定）
+    "crons": ["17 */6 * * *", "*/15 * * * *"]
   },
   "vars": {
     "SITE_URL": "https://inkseek.wort.uk",

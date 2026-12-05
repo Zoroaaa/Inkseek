@@ -54,6 +54,8 @@ const DEFAULT_PROVIDERS = ['qidian', 'douban', 'baike'];
 
 export function parseProviderSetting(value: string | undefined): string[] {
   if (!value) return DEFAULT_PROVIDERS;
+  // 批量初始化时可先关闭抓取（none），入库后再手动重跑补全
+  if (/^(none|off|关闭)$/i.test(value.trim())) return [];
   const list = value
     .split(',')
     .map(item => item.trim())

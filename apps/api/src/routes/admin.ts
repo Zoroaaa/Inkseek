@@ -13,13 +13,19 @@ import {
 } from '@inkseek/shared';
 import type { AppEnv, JobType } from '../types';
 import { ok } from '../lib/response';
-import { parseJsonBody, parseQuery } from '../lib/validation';
+import { parseJsonBody, parseQuery, parseIntParam } from '../lib/validation';
 import { readUpload } from '../lib/upload';
 import { authMiddleware } from '../middleware/auth';
 import { encryptSecret } from '../lib/crypto';
-import { getBookRow, listAdminBooks, listReviewBooks, rowToSummary } from '../repositories/books';
-import { getImportById, listImports, updateImportItem } from '../repositories/imports';
-import { getJob, listJobs, retryJob } from '../repositories/jobs';
+import { getBookRow, listAdminBooks, listReviewBooks, listReviewBooksPaged, rowToSummary } from '../repositories/books';
+import {
+  getImportById,
+  listBookIdsByBatch,
+  listImportBatches,
+  listImports,
+  updateImportItem
+} from '../repositories/imports';
+import { getJob, jobHealth, listJobs, retryJob, JOB_LEASE_MS } from '../repositories/jobs';
 import {
   createCategory,
   createTag,
@@ -38,10 +44,12 @@ import { listAudit, logAudit } from '../repositories/audit';
 import { dashboardPayload } from '../services/dashboard-service';
 import {
   archiveBook,
+  archiveBooksBatch,
   deleteBook,
   hideBook,
   mergeBooks,
   publishBook,
+  publishBooksBatch,
   reenrichBook,
   reindexAll,
   reparseBook,
@@ -60,6 +68,15 @@ import { toBookDetail } from '../services/book-service';
 import { enqueueIndex, enqueueOrganize, enqueueParse, enqueueScan } from '../services/jobs';
 import { buildStorageOverview } from '../services/storage-organize-service';
 import { testAiConnection } from '../providers/ai';
+import { exportBackup, restoreBackup } from '../services/backup-service';
+import { autoEnrichStatus, runAutoEnrich } from '../services/auto-enrich-service';
+import {
+  createAuditRun,
+  ignoreAuditFinding,
+  listAuditFindings,
+  listAuditRuns,
+  mergeAuditFinding
+} from '../services/ai-audit-service';
 
 export const adminRoutes = new Hono<AppEnv>();
 
@@ -113,8 +130,14 @@ adminRoutes.get('/books', async c => {
 });
 
 adminRoutes.get('/review', async c => {
-  const rows = await listReviewBooks(c.env.DB, 50);
-  return ok(c, rows.map(rowToSummary));
+  const page = parseIntParam(c.req.query('page'), 1, 1, 1_000_000);
+  const pageSize = parseIntParam(c.req.query('pageSize'), 20, 1, 100);
+  const minRaw = Number(c.req.query('minConfidence'));
+  const maxRaw = Number(c.req.query('maxConfidence'));
+  const minConfidence = Number.isFinite(minRaw) ? Math.min(1, Math.max(0, minRaw)) : undefined;
+  const maxConfidence = Number.isFinite(maxRaw) ? Math.min(1, Math.max(0, maxRaw)) : undefined;
+  const { rows, total } = await listReviewBooksPaged(c.env.DB, { page, pageSize, minConfidence, maxConfidence });
+  return ok(c, { items: rows.map(rowToSummary), total, page, pageSize });
 });
 
 adminRoutes.get('/books/:id', async c => {
@@ -156,14 +179,14 @@ adminRoutes.post('/books/:id/publish', async c => {
 adminRoutes.post('/books/:id/hide', async c => {
   const id = c.req.param('id');
   if (!id) throw new AppError('BAD_REQUEST');
-  await hideBook(c.env, id);
+  await hideBook(c.env, id, actor(c));
   return ok(c, { hidden: true });
 });
 
 adminRoutes.post('/books/:id/archive', async c => {
   const id = c.req.param('id');
   if (!id) throw new AppError('BAD_REQUEST');
-  await archiveBook(c.env, id);
+  await archiveBook(c.env, id, actor(c));
   return ok(c, { archived: true });
 });
 
@@ -225,14 +248,17 @@ adminRoutes.post('/books/:id/cover/select', async c => {
 });
 
 adminRoutes.get('/imports', async c => {
-  const page = Math.max(1, Number(c.req.query('page') || 1));
-  const pageSize = Math.min(100, Math.max(1, Number(c.req.query('pageSize') || 20)));
+  const page = parseIntParam(c.req.query('page'), 1, 1, 1_000_000);
+  const pageSize = parseIntParam(c.req.query('pageSize'), 20, 1, 100);
   const status = c.req.query('status') || undefined;
-  const { rows, total } = await listImports(c.env.DB, { page, pageSize, status });
+  const batchId = c.req.query('batchId') || undefined;
+  const q = (c.req.query('q') || '').trim().slice(0, 120) || undefined;
+  const { rows, total } = await listImports(c.env.DB, { page, pageSize, status, batchId, q });
   return ok(c, {
     items: rows.map(row => ({
       id: row.id,
       bookId: row.book_id,
+      batchId: row.batch_id,
       filename: row.filename,
       sourceType: row.source_type,
       sourcePath: row.source_path,
@@ -252,7 +278,8 @@ adminRoutes.post('/import/upload', async c => {
     filename: payload.filename,
     bytes: payload.bytes,
     providedHash: payload.hash,
-    sourceType: 'upload'
+    sourceType: 'upload',
+    batchId: payload.batchId
   });
   await logAudit(c.env.DB, {
     actorId: actor(c),
@@ -262,6 +289,56 @@ adminRoutes.post('/import/upload', async c => {
     detail: { filename: payload.filename, duplicate: result.duplicate }
   });
   return ok(c, result, 201);
+});
+
+adminRoutes.get('/import-batches', async c => {
+  const limit = parseIntParam(c.req.query('limit'), 30, 1, 100);
+  return ok(c, await listImportBatches(c.env.DB, limit));
+});
+
+/** 发布整批：批量更新，跳过尚未解析出章节的书。 */
+adminRoutes.post('/import-batches/:id/publish', async c => {
+  const batchId = c.req.param('id');
+  if (!batchId) throw new AppError('BAD_REQUEST');
+  const bookIds = await listBookIdsByBatch(c.env.DB, batchId);
+  const result = await publishBooksBatch(c.env, bookIds, actor(c));
+  return ok(c, { published: result.published, skipped: result.skipped, failed: [] });
+});
+
+/** 归档整批：作为导入回滚，下架但保留数据，可恢复。 */
+adminRoutes.post('/import-batches/:id/archive', async c => {
+  const batchId = c.req.param('id');
+  if (!batchId) throw new AppError('BAD_REQUEST');
+  const bookIds = await listBookIdsByBatch(c.env.DB, batchId);
+  const result = await archiveBooksBatch(c.env, bookIds, actor(c));
+  return ok(c, { archived: result.archived, skipped: result.skipped, failed: [] });
+});
+
+/** 重试本批解析失败的书：单次最多 300 本，前端可重复调用直到 remaining 为 0。 */
+adminRoutes.post('/import-batches/:id/retry-failed', async c => {
+  const batchId = c.req.param('id');
+  if (!batchId) throw new AppError('BAD_REQUEST');
+  const rows = await c.env.DB.prepare(
+    "SELECT id, book_id FROM import_items WHERE batch_id = ? AND status = 'failed' AND book_id IS NOT NULL LIMIT 300"
+  )
+    .bind(batchId)
+    .all<{ id: string; book_id: string }>();
+  let queued = 0;
+  for (const row of rows.results) {
+    try {
+      await enqueueParse(c.env, row.book_id);
+      await updateImportItem(c.env.DB, row.id, { status: 'queued', error: null });
+      queued += 1;
+    } catch (error) {
+      console.error('[inkseek] retry failed import', row.id, error instanceof Error ? error.message : error);
+    }
+  }
+  const remaining = await c.env.DB.prepare(
+    "SELECT COUNT(*) AS count FROM import_items WHERE batch_id = ? AND status = 'failed' AND book_id IS NOT NULL"
+  )
+    .bind(batchId)
+    .first<{ count: number }>();
+  return ok(c, { queued, remaining: remaining?.count || 0 });
 });
 
 adminRoutes.post('/imports/:id/retry', async c => {
@@ -351,6 +428,7 @@ adminRoutes.patch('/sources/:id', async c => {
     forcePathStyle: input.forcePathStyle,
     enabled: input.enabled
   });
+  await logAudit(c.env.DB, { actorId: actor(c), action: 'source.update', targetType: 'source', targetId: id });
   return ok(c, { updated: true });
 });
 
@@ -358,6 +436,7 @@ adminRoutes.delete('/sources/:id', async c => {
   const id = c.req.param('id');
   if (!id) throw new AppError('BAD_REQUEST');
   await deleteStorageSource(c.env.DB, id);
+  await logAudit(c.env.DB, { actorId: actor(c), action: 'source.delete', targetType: 'source', targetId: id });
   return ok(c, { deleted: true });
 });
 
@@ -386,6 +465,7 @@ adminRoutes.get('/categories', async c => ok(c, await listCategories(c.env.DB, f
 adminRoutes.post('/categories', async c => {
   const input = await parseJsonBody(c, categorySchema);
   const category = await createCategory(c.env.DB, input);
+  await logAudit(c.env.DB, { actorId: actor(c), action: 'category.create', targetType: 'category', targetId: category.id });
   return ok(c, category, 201);
 });
 
@@ -394,6 +474,7 @@ adminRoutes.patch('/categories/:id', async c => {
   if (!id) throw new AppError('BAD_REQUEST');
   const input = await parseJsonBody(c, categorySchema.partial());
   await updateCategory(c.env.DB, id, input);
+  await logAudit(c.env.DB, { actorId: actor(c), action: 'category.update', targetType: 'category', targetId: id });
   return ok(c, { updated: true });
 });
 
@@ -401,6 +482,7 @@ adminRoutes.delete('/categories/:id', async c => {
   const id = c.req.param('id');
   if (!id) throw new AppError('BAD_REQUEST');
   await deleteCategory(c.env.DB, id);
+  await logAudit(c.env.DB, { actorId: actor(c), action: 'category.delete', targetType: 'category', targetId: id });
   return ok(c, { deleted: true });
 });
 
@@ -408,7 +490,9 @@ adminRoutes.get('/tags', async c => ok(c, await listTags(c.env.DB, 500, false)))
 
 adminRoutes.post('/tags', async c => {
   const input = await parseJsonBody(c, tagSchema);
-  return ok(c, await createTag(c.env.DB, input), 201);
+  const tag = await createTag(c.env.DB, input);
+  await logAudit(c.env.DB, { actorId: actor(c), action: 'tag.create', targetType: 'tag', targetId: tag.id });
+  return ok(c, tag, 201);
 });
 
 adminRoutes.patch('/tags/:id', async c => {
@@ -416,6 +500,7 @@ adminRoutes.patch('/tags/:id', async c => {
   if (!id) throw new AppError('BAD_REQUEST');
   const input = await parseJsonBody(c, tagSchema.partial());
   await updateTag(c.env.DB, id, input);
+  await logAudit(c.env.DB, { actorId: actor(c), action: 'tag.update', targetType: 'tag', targetId: id });
   return ok(c, { updated: true });
 });
 
@@ -423,12 +508,20 @@ adminRoutes.delete('/tags/:id', async c => {
   const id = c.req.param('id');
   if (!id) throw new AppError('BAD_REQUEST');
   await deleteTag(c.env.DB, id);
+  await logAudit(c.env.DB, { actorId: actor(c), action: 'tag.delete', targetType: 'tag', targetId: id });
   return ok(c, { deleted: true });
 });
 
 adminRoutes.post('/tags/merge', async c => {
   const input = await parseJsonBody(c, mergeSchema);
   await mergeTags(c.env.DB, input.sourceId, input.targetId);
+  await logAudit(c.env.DB, {
+    actorId: actor(c),
+    action: 'tag.merge',
+    targetType: 'tag',
+    targetId: input.targetId,
+    detail: { sourceId: input.sourceId }
+  });
   return ok(c, { merged: true });
 });
 
@@ -437,12 +530,93 @@ adminRoutes.patch('/authors/:id', async c => {
   if (!id) throw new AppError('BAD_REQUEST');
   const body = (await c.req.json().catch(() => ({}))) as { name?: string; bio?: string | null; aliases?: string[] };
   await updateAuthor(c.env.DB, id, body);
+  await logAudit(c.env.DB, { actorId: actor(c), action: 'author.update', targetType: 'author', targetId: id });
   return ok(c, { updated: true });
 });
 
+adminRoutes.get('/backup/export', async c => {
+  const payload = await exportBackup(c.env);
+  return new Response(JSON.stringify(payload), {
+    headers: {
+      'Content-Type': 'application/json; charset=utf-8',
+      'Content-Disposition': `attachment; filename="inkseek-backup-${new Date().toISOString().slice(0, 10)}.json"`,
+      'Cache-Control': 'no-store'
+    }
+  });
+});
+
+adminRoutes.post('/backup/restore', async c => {
+  const length = Number(c.req.header('content-length') || 0);
+  if (length > 30 * 1024 * 1024) throw new AppError('BAD_REQUEST', '备份文件过大（上限 30MB）');
+  const body = await c.req.json().catch(() => null);
+  if (!body) throw new AppError('VALIDATION_ERROR', '请求体必须是合法 JSON');
+  let result;
+  try {
+    result = await restoreBackup(c.env, body);
+  } catch (error) {
+    throw new AppError('VALIDATION_ERROR', error instanceof Error ? error.message : '备份恢复失败');
+  }
+  await logAudit(c.env.DB, {
+    actorId: actor(c),
+    action: 'backup.restore',
+    targetType: 'backup',
+    detail: result.restored
+  });
+  return ok(c, result);
+});
+
+adminRoutes.get('/auto-enrich/status', async c => ok(c, await autoEnrichStatus(c.env)));
+
+adminRoutes.post('/auto-enrich/run-now', async c => {
+  const result = await runAutoEnrich(c.env, true);
+  await logAudit(c.env.DB, {
+    actorId: actor(c),
+    action: 'auto_enrich.run_now',
+    targetType: 'schedule',
+    detail: { scheduled: result.scheduled }
+  });
+  return ok(c, result);
+});
+
+adminRoutes.post('/ai-audit/run', async c => {
+  const runId = await createAuditRun(c.env);
+  await logAudit(c.env.DB, { actorId: actor(c), action: 'ai_audit.run', targetType: 'ai_audit', targetId: runId });
+  return ok(c, { runId }, 201);
+});
+
+adminRoutes.get('/ai-audit/runs', async c => ok(c, await listAuditRuns(c.env)));
+
+adminRoutes.get('/ai-audit/findings', async c => {
+  const page = parseIntParam(c.req.query('page'), 1, 1, 1_000_000);
+  const pageSize = parseIntParam(c.req.query('pageSize'), 20, 1, 100);
+  const status = c.req.query('status') || undefined;
+  return ok(c, await listAuditFindings(c.env, { page, pageSize, status }));
+});
+
+adminRoutes.post('/ai-audit/findings/:id/merge', async c => {
+  const id = c.req.param('id');
+  if (!id) throw new AppError('BAD_REQUEST');
+  const body = (await c.req.json().catch(() => ({}))) as { keepId?: string };
+  if (!body.keepId) throw new AppError('VALIDATION_ERROR', '缺少 keepId');
+  const result = await mergeAuditFinding(c.env, id, body.keepId, actor(c));
+  return ok(c, result);
+});
+
+adminRoutes.post('/ai-audit/findings/:id/ignore', async c => {
+  const id = c.req.param('id');
+  if (!id) throw new AppError('BAD_REQUEST');
+  await ignoreAuditFinding(c.env, id);
+  return ok(c, { ignored: true });
+});
+
+adminRoutes.get('/health', async c => {
+  const now = Date.now();
+  return ok(c, await jobHealth(c.env.DB, now - JOB_LEASE_MS * 2));
+});
+
 adminRoutes.get('/jobs', async c => {
-  const page = Math.max(1, Number(c.req.query('page') || 1));
-  const pageSize = Math.min(100, Math.max(1, Number(c.req.query('pageSize') || 20)));
+  const page = parseIntParam(c.req.query('page'), 1, 1, 1_000_000);
+  const pageSize = parseIntParam(c.req.query('pageSize'), 20, 1, 100);
   const { rows, total } = await listJobs(c.env.DB, {
     page,
     pageSize,
@@ -524,9 +698,31 @@ adminRoutes.put('/settings', async c => {
   if (input.max_upload_txt_mb !== undefined) patch.max_upload_txt_mb = String(input.max_upload_txt_mb);
   if (input.max_upload_epub_mb !== undefined) patch.max_upload_epub_mb = String(input.max_upload_epub_mb);
   if (input.max_upload_other_mb !== undefined) patch.max_upload_other_mb = String(input.max_upload_other_mb);
+  if (input.import_upload_concurrency !== undefined) {
+    patch.import_upload_concurrency = String(input.import_upload_concurrency);
+  }
+  if (input.auto_enrich_enabled !== undefined) {
+    patch.auto_enrich_enabled = input.auto_enrich_enabled ? 'true' : 'false';
+  }
+  if (input.auto_enrich_interval_minutes !== undefined) {
+    patch.auto_enrich_interval_minutes = String(input.auto_enrich_interval_minutes);
+  }
+  if (input.auto_enrich_batch_size !== undefined) {
+    patch.auto_enrich_batch_size = String(input.auto_enrich_batch_size);
+  }
+  if (input.ai_audit_use_ai !== undefined) {
+    patch.ai_audit_use_ai = input.ai_audit_use_ai ? 'true' : 'false';
+  }
+  if (input.ai_audit_batch_size !== undefined) {
+    patch.ai_audit_batch_size = String(input.ai_audit_batch_size);
+  }
   if (input.metadata_browser_fallback !== undefined) {
     patch.metadata_browser_fallback = input.metadata_browser_fallback ? 'true' : 'false';
   }
+  if (input.open_api_rate_limit !== undefined) {
+    patch.open_api_rate_limit = String(input.open_api_rate_limit);
+  }
+  if (input.alert_webhook_url !== undefined) patch.alert_webhook_url = input.alert_webhook_url;
   if (input.metadata_browser_concurrency !== undefined) {
     patch.metadata_browser_concurrency = String(input.metadata_browser_concurrency);
   }
@@ -550,8 +746,8 @@ adminRoutes.put('/settings', async c => {
 });
 
 adminRoutes.get('/audit', async c => {
-  const page = Math.max(1, Number(c.req.query('page') || 1));
-  const pageSize = Math.min(100, Math.max(1, Number(c.req.query('pageSize') || 20)));
+  const page = parseIntParam(c.req.query('page'), 1, 1, 1_000_000);
+  const pageSize = parseIntParam(c.req.query('pageSize'), 20, 1, 100);
   const { rows, total } = await listAudit(c.env.DB, { page, pageSize });
   return ok(c, { items: rows, total, page, pageSize });
 });

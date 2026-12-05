@@ -23,6 +23,18 @@ export interface ChapterManifest {
 
 const CHUNK_SIZE = 50;
 
+/**
+ * manifest 在 isolate 内短缓存：阅读器每翻一页都会读目录，避免反复从 R2 拉取。
+ * 写入/清理派生数据时主动失效。
+ */
+const MANIFEST_TTL_MS = 60_000;
+const MANIFEST_CACHE_LIMIT = 60;
+const manifestCache = new Map<string, { at: number; manifest: ChapterManifest }>();
+
+export function invalidateManifest(bookId: string): void {
+  manifestCache.delete(bookId);
+}
+
 export function manifestKey(bookId: string): string {
   return `derived/${bookId}/manifest.json`;
 }
@@ -66,27 +78,48 @@ export async function writeBookDerived(
     chapters: manifestChapters
   };
 
-  const writes: Array<Promise<unknown>> = [
-    env.MEDIA_PRIVATE.put(manifestKey(bookId), JSON.stringify(manifest), {
-      httpMetadata: { contentType: 'application/json; charset=utf-8' }
-    })
-  ];
-  for (const chunk of chunks) {
-    writes.push(
-      env.MEDIA_PRIVATE.put(chunkKey(bookId, chunk.chunk), JSON.stringify(chunk), {
-        httpMetadata: { contentType: 'application/json; charset=utf-8' }
-      })
+  await env.MEDIA_PRIVATE.put(manifestKey(bookId), JSON.stringify(manifest), {
+    httpMetadata: { contentType: 'application/json; charset=utf-8' }
+  });
+  invalidateManifest(bookId);
+
+  // 逐块序列化并按小批量写入：避免一次性构造所有分块的 JSON 字符串导致内存峰值过高
+  const WRITE_BATCH = 4;
+  for (let index = 0; index < chunks.length; index += WRITE_BATCH) {
+    const batch = chunks.slice(index, index + WRITE_BATCH);
+    await Promise.all(
+      batch.map(chunk =>
+        env.MEDIA_PRIVATE.put(chunkKey(bookId, chunk.chunk), JSON.stringify(chunk), {
+          httpMetadata: { contentType: 'application/json; charset=utf-8' }
+        })
+      )
     );
   }
-  await Promise.all(writes);
   return manifest;
 }
 
 export async function readManifest(env: Env, bookId: string): Promise<ChapterManifest | null> {
+  const cached = manifestCache.get(bookId);
+  if (cached && Date.now() - cached.at < MANIFEST_TTL_MS) {
+    // 命中后移到末尾，维持 LRU 顺序
+    manifestCache.delete(bookId);
+    manifestCache.set(bookId, cached);
+    return cached.manifest;
+  }
+
   const object = await env.MEDIA_PRIVATE.get(manifestKey(bookId));
-  if (!object) return null;
+  if (!object) {
+    manifestCache.delete(bookId);
+    return null;
+  }
   try {
-    return (await object.json()) as ChapterManifest;
+    const manifest = (await object.json()) as ChapterManifest;
+    manifestCache.set(bookId, { at: Date.now(), manifest });
+    if (manifestCache.size > MANIFEST_CACHE_LIMIT) {
+      const oldest = manifestCache.keys().next().value;
+      if (oldest) manifestCache.delete(oldest);
+    }
+    return manifest;
   } catch {
     return null;
   }
@@ -118,6 +151,7 @@ export async function readChapter(
 
 /** 重解析前清掉旧分块，避免章节变少后仍能读到残留内容。 */
 export async function clearDerived(env: Env, bookId: string): Promise<void> {
+  invalidateManifest(bookId);
   let cursor: string | undefined;
   do {
     const listing = await env.MEDIA_PRIVATE.list({ prefix: `derived/${bookId}/`, cursor });

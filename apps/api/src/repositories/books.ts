@@ -1,6 +1,7 @@
 import type { BookStatus, BookSummary, FileFormat, SerialStatus } from '@inkseek/shared';
 import { safeJsonParse } from '@inkseek/shared';
 import { BOOK_SELECT } from './books-select';
+import { escapeLike } from '../lib/validation';
 
 export interface BookRow {
   id: string;
@@ -270,9 +271,39 @@ export async function setBookStatus(
   await db.prepare(`UPDATE books SET ${sets.join(', ')} WHERE id = ?`).bind(...values).run();
 }
 
-export async function deleteBookRow(db: D1Database, id: string): Promise<void> {
-  await db.prepare('DELETE FROM books WHERE id = ?').bind(id).run();
+/** 批量改状态：7000 本级别的批次操作必须走批量 UPDATE，逐本会超出 Worker CPU。 */
+export async function setBooksStatusByIds(
+  db: D1Database,
+  ids: string[],
+  status: BookStatus,
+  options: { publishedAt?: number; requireChapters?: boolean } = {}
+): Promise<number> {
+  if (!ids.length) return 0;
+  const now = Date.now();
+  let changed = 0;
+  for (let index = 0; index < ids.length; index += 200) {
+    const slice = ids.slice(index, index + 200);
+    const placeholders = slice.map(() => '?').join(', ');
+    const sets = ['status = ?', 'updated_at = ?'];
+    const values: Array<string | number> = [status, now];
+    if (status === 'published') {
+      sets.push('published_at = COALESCE(published_at, ?)');
+      values.push(options.publishedAt ?? now);
+    }
+    const where = [`id IN (${placeholders})`, 'merged_into IS NULL'];
+    if (options.requireChapters) where.push('chapter_count > 0');
+    if (status === 'published') where.push("status != 'archived'");
+    const result = await db
+      .prepare(`UPDATE books SET ${sets.join(', ')} WHERE ${where.join(' AND ')}`)
+      .bind(...values, ...slice)
+      .run();
+    changed += result.meta.changes ?? 0;
+  }
+  return changed;
 }
+
+export async function deleteBookRow(db: D1Database, id: string): Promise<void> {
+  await db.prepare('DELETE FROM books WHERE id = ?').bind(id).run();}
 
 /** 后台列表：支持关键词、状态、格式与分类筛选。 */
 export async function listAdminBooks(
@@ -302,8 +333,10 @@ export async function listAdminBooks(
     bindings.push(input.category);
   }
   if (input.q) {
-    const like = `%${input.q.replace(/[%_]/g, '')}%`;
-    where.push('(b.title LIKE ? OR a.name LIKE ? OR b.raw_filename LIKE ?)');
+    const like = `%${escapeLike(input.q)}%`;
+    where.push(
+      "(b.title LIKE ? ESCAPE '\\' OR a.name LIKE ? ESCAPE '\\' OR b.raw_filename LIKE ? ESCAPE '\\')"
+    );
     bindings.push(like, like, like);
   }
   const whereSql = where.join(' AND ');
@@ -327,6 +360,33 @@ export async function listReviewBooks(db: D1Database, limit: number): Promise<Bo
     .bind(limit)
     .all<BookRow>();
   return rows.results;
+}
+
+/** 待审核分页：7000 本导入后待审队列可能上千，必须服务端分页。 */
+export async function listReviewBooksPaged(
+  db: D1Database,
+  input: { page: number; pageSize: number; minConfidence?: number; maxConfidence?: number }
+): Promise<{ rows: BookRow[]; total: number }> {
+  const where: string[] = ["b.status = 'pending_review'"];
+  const bindings: number[] = [];
+  if (input.minConfidence !== undefined) {
+    where.push('b.confidence >= ?');
+    bindings.push(input.minConfidence);
+  }
+  if (input.maxConfidence !== undefined) {
+    where.push('b.confidence <= ?');
+    bindings.push(input.maxConfidence);
+  }
+  const whereSql = where.join(' AND ');
+  const count = await db
+    .prepare(`SELECT COUNT(*) AS count FROM books b WHERE ${whereSql}`)
+    .bind(...bindings)
+    .first<{ count: number }>();
+  const rows = await db
+    .prepare(`${BOOK_SELECT} WHERE ${whereSql} ORDER BY b.confidence ASC, b.created_at ASC LIMIT ? OFFSET ?`)
+    .bind(...bindings, input.pageSize, (input.page - 1) * input.pageSize)
+    .all<BookRow>();
+  return { rows: rows.results, total: count?.count ?? 0 };
 }
 
 export async function listBooksByStatus(db: D1Database, status: BookStatus, limit: number): Promise<BookRow[]> {

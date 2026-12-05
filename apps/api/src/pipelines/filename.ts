@@ -49,6 +49,11 @@ function looksLikeAuthor(segment: string): boolean {
   return true;
 }
 
+/** 作者段去掉版本/备注括号，避免「作者（另一份）」变成两个作者。 */
+function cleanAuthor(value: string): string {
+  return cleanSegment(value.replace(/[（(【\[][^）)】\]]{0,20}[）)】\]]/g, ' '));
+}
+
 export function parseFilename(filename: string): FilenameParseResult {
   const evidence: string[] = [];
   let name = filename.replace(/\.[a-z0-9]{2,5}$/i, '').replace(/_/g, ' ').trim();
@@ -84,12 +89,16 @@ export function parseFilename(filename: string): FilenameParseResult {
 
   if (!title) {
     if (segments.length >= 2) {
-      const sorted = [...segments].sort((a, b) => b.length - a.length);
-      title = sorted[0] || '';
+      // 中文小说文件名绝大多数是「书名 - 作者」，默认按顺序取，不再用「最长片段=书名」的启发式
+      const first = segments[0] || '';
+      const second = segments[1] || '';
+      const firstIsAuthorLabel = /^(?:作者|著者|作家|著)\s*[:：]?/.test(first);
+      title = firstIsAuthorLabel ? second : first;
       if (!author) {
-        const candidate = segments.find(segment => segment !== title && looksLikeAuthor(segment));
+        const candidates = firstIsAuthorLabel ? [first, ...segments.slice(2)] : segments.slice(1);
+        const candidate = candidates.find(segment => looksLikeAuthor(segment) && segment !== title);
         if (candidate) {
-          author = candidate;
+          author = cleanAuthor(candidate);
           evidence.push('分隔符作者');
         }
       }

@@ -27,7 +27,8 @@ interface ManifestItem {
 
 const TEXT_EXT = /\.(xhtml|html|htm|xml|opf|ncx)$/i;
 const IMAGE_EXT = /\.(jpe?g|png|webp|gif|svg)$/i;
-const MAX_UNCOMPRESSED = 160 * 1024 * 1024;
+/** Worker 单 isolate 内存 128MB：原文 buffer + 解压文本/图片必须留足余量。 */
+const MAX_UNCOMPRESSED = 64 * 1024 * 1024;
 
 function attr(tag: string, name: string): string {
   return new RegExp(`${name}\\s*=\\s*"([^"]*)"`, 'i').exec(tag)?.[1] || '';
