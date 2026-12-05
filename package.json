@@ -16,7 +16,7 @@
     "db:migrate:local": "pnpm --filter @inkseek/api db:migrate:local",
     "db:migrate:remote": "pnpm --filter @inkseek/api db:migrate:remote",
     "import:cli": "node tools/import-cli/index.mjs",
-    "deploy": "pnpm build && pnpm --filter @inkseek/api deploy"
+    "deploy": "pnpm build && pnpm --filter @inkseek/api run deploy"
   },
   "devDependencies": {
     "typescript": "^5.9.3",
