@@ -4,7 +4,6 @@ import type { BookRow } from '../repositories/books';
 import { coverUrl, rowLocks, rowMeta, rowToSummary } from '../repositories/books';
 import { listCoverCandidates } from '../repositories/covers';
 import { listEnrichment } from '../repositories/enrichment';
-import { readManifest } from '../pipelines/derived';
 import { getPublicSettings } from '../repositories/settings';
 
 export async function toBookDetail(
@@ -13,7 +12,6 @@ export async function toBookDetail(
   options: { admin: boolean }
 ): Promise<BookDetail> {
   const summary = rowToSummary(row);
-  const manifest = await readManifest(env, row.id);
   const publicSettings = await getPublicSettings(env.DB);
 
   const detail: BookDetail = {
@@ -25,10 +23,7 @@ export async function toBookDetail(
     sourcePath: options.admin ? row.source_path : null,
     storedFilename: options.admin ? row.file_key?.split('/').pop() || null : undefined,
     metadata: rowMeta(row),
-    downloadEnabled: options.admin ? true : publicSettings.downloadEnabled,
-    chapters: manifest
-      ? manifest.chapters.map(chapter => ({ index: chapter.index, title: chapter.title, chars: chapter.chars }))
-      : []
+    downloadEnabled: options.admin ? true : publicSettings.downloadEnabled
   };
 
   if (options.admin) {

@@ -1,8 +1,7 @@
 import { useQuery } from '@tanstack/react-query';
 import { Link } from 'react-router-dom';
-import { ArrowRight, BookOpen, Layers, PenLine, Sparkles } from 'lucide-react';
+import { ArrowRight, Sparkles } from 'lucide-react';
 import type { HomePayload } from '@inkseek/shared';
-import { formatNumber } from '@inkseek/shared';
 import { api } from '../lib/api';
 import { SearchBar } from '../components/search/SearchBar';
 import { BookGrid } from '../components/books/BookGrid';
@@ -88,29 +87,6 @@ export function HomePage() {
             </p>
 
             <SearchBar size="lg" className="mt-8 max-w-xl" />
-
-            <div className="mt-8 flex flex-wrap gap-x-8 gap-y-3">
-              {[
-                { icon: BookOpen, value: data?.stats.books, label: '本书' },
-                { icon: PenLine, value: data?.stats.authors, label: '位作者' },
-                { icon: Layers, value: data?.stats.chapters, label: '章' }
-              ].map(item => {
-                const Icon = item.icon;
-                return (
-                  <div key={item.label} className="flex items-center gap-2 text-xs text-ink-300">
-                    <span className="grid h-8 w-8 place-items-center rounded-full border border-ink-900/10 bg-white/50">
-                      <Icon className="h-3.5 w-3.5 text-ink-500" />
-                    </span>
-                    <span>
-                      <strong className="display text-base font-bold text-ink-900">
-                        {item.value === undefined ? '—' : formatNumber(item.value)}
-                      </strong>{' '}
-                      {item.label}
-                    </span>
-                  </div>
-                );
-              })}
-            </div>
           </div>
 
           <HeroBooks books={data?.latest.slice(0, 3) || []} />

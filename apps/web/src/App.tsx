@@ -88,7 +88,6 @@ const router = createBrowserRouter([
       { index: true, element: <HomePage /> },
       { path: 'search', element: <SearchPage /> },
       { path: 'book/:id', element: <BookPage /> },
-      { path: 'read/:id/:chapter', element: <ReaderPage /> },
       { path: 'category/:slug', element: <CategoryPage /> },
       { path: 'tag/:slug', element: <TagPage /> },
       { path: 'author/:id', element: <AuthorPage /> },
@@ -97,6 +96,8 @@ const router = createBrowserRouter([
       { path: '*', element: <NotFoundPage /> }
     ]
   },
+  // 阅读页使用独立布局，不显示站点页头与页脚
+  { path: '/read/:id/:chapter', element: <ReaderPage /> },
   { path: '/admin/login', element: <Standalone><AdminLoginPage /></Standalone> },
   { path: '/admin/setup', element: <Standalone><AdminSetupPage /></Standalone> },
   {

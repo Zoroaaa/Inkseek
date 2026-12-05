@@ -72,6 +72,15 @@ export interface ChapterSummary {
   chars: number;
 }
 
+/** 章节目录分页响应；total 是当前筛选条件下的数量，chapterCount 是全书章节数。 */
+export interface ChapterListPayload {
+  chapters: ChapterSummary[];
+  total: number;
+  chapterCount: number;
+  page: number;
+  pageSize: number;
+}
+
 export interface BookDetail extends BookSummary {
   fileFormat: FileFormat;
   fileSize: number;
@@ -81,7 +90,6 @@ export interface BookDetail extends BookSummary {
   storedFilename?: string | null;
   metadata: Record<string, unknown>;
   downloadEnabled: boolean;
-  chapters: ChapterSummary[];
   coverCandidates?: CoverCandidate[];
   enrichment?: EnrichmentSummary[];
 }

@@ -1,6 +1,6 @@
 import { useEffect, useMemo, useState } from 'react';
 import { Link, useNavigate, useParams } from 'react-router-dom';
-import { useQuery } from '@tanstack/react-query';
+import { keepPreviousData, useQuery } from '@tanstack/react-query';
 import {
   ArrowLeft,
   ArrowRight,
@@ -12,9 +12,10 @@ import {
   Plus,
   X
 } from 'lucide-react';
-import type { BookDetail } from '@inkseek/shared';
+import type { BookDetail, ChapterListPayload } from '@inkseek/shared';
 import { api } from '../lib/api';
 import { useReaderStore } from '../stores/reader';
+import { Pagination } from '../components/ui/Pagination';
 import { ErrorState, LoadingBlock } from '../components/ui/State';
 import { cn } from '../lib/cn';
 
@@ -25,6 +26,8 @@ interface ChapterPayload {
   next: number | null;
 }
 
+const TOC_PAGE_SIZE = 100;
+
 export function ReaderPage() {
   const { id = '', chapter = '0' } = useParams();
   const index = Number(chapter);
@@ -32,6 +35,8 @@ export function ReaderPage() {
   const [tocOpen, setTocOpen] = useState(false);
   const [settingsOpen, setSettingsOpen] = useState(false);
   const [tocQuery, setTocQuery] = useState('');
+  const [tocKeyword, setTocKeyword] = useState('');
+  const [tocPage, setTocPage] = useState(1);
   const fontSize = useReaderStore(state => state.fontSize);
   const lineHeight = useReaderStore(state => state.lineHeight);
   const theme = useReaderStore(state => state.theme);
@@ -51,6 +56,26 @@ export function ReaderPage() {
     queryFn: () => api<ChapterPayload>(`/api/books/${id}/chapters/${index}`),
     enabled: Boolean(id) && Number.isInteger(index) && index >= 0
   });
+
+  const tocChaptersQuery = useQuery({
+    queryKey: ['book-chapters', id, tocPage, tocKeyword],
+    queryFn: () =>
+      api<ChapterListPayload>(
+        `/api/books/${id}/chapters?page=${tocPage}&pageSize=${TOC_PAGE_SIZE}${
+          tocKeyword ? `&q=${encodeURIComponent(tocKeyword)}` : ''
+        }`
+      ),
+    enabled: Boolean(id) && tocOpen,
+    placeholderData: keepPreviousData
+  });
+
+  useEffect(() => {
+    const timer = window.setTimeout(() => {
+      setTocKeyword(tocQuery.trim());
+      setTocPage(1);
+    }, 300);
+    return () => window.clearTimeout(timer);
+  }, [tocQuery]);
 
   useEffect(() => {
     if (Number.isInteger(index) && index >= 0) saveProgress(id, index);
@@ -79,14 +104,14 @@ export function ReaderPage() {
       .filter(Boolean);
   }, [chapterQuery.data?.content]);
 
-  // 大书目录不做全量渲染：无搜索时只显示当前章附近 200 章，有搜索时最多显示 300 条匹配
-  const tocChapters = useMemo(() => {
-    const all = bookQuery.data?.chapters || [];
-    const keyword = tocQuery.trim();
-    if (keyword) return all.filter(chapter => chapter.title.includes(keyword)).slice(0, 300);
-    if (all.length <= 400) return all;
-    return all.slice(Math.max(0, index - 100), Math.min(all.length, index + 100));
-  }, [bookQuery.data?.chapters, tocQuery, index]);
+  const tocChapters = tocChaptersQuery.data?.chapters || [];
+
+  function openToc() {
+    if (!tocKeyword) {
+      setTocPage(Number.isInteger(index) && index >= 0 ? Math.floor(index / TOC_PAGE_SIZE) + 1 : 1);
+    }
+    setTocOpen(true);
+  }
 
   useEffect(() => {
     if (!tocOpen) return;
@@ -94,7 +119,7 @@ export function ReaderPage() {
       document.getElementById(`toc-chapter-${index}`)?.scrollIntoView({ block: 'center' });
     }, 30);
     return () => window.clearTimeout(timer);
-  }, [tocOpen, index]);
+  }, [tocOpen, index, tocChaptersQuery.data]);
 
   const themeClass =
     theme === 'dark' ? 'reader-dark' : theme === 'light' ? 'bg-[#fcfbf8] text-ink-900' : 'bg-transparent text-ink-900';
@@ -130,7 +155,7 @@ export function ReaderPage() {
             </div>
           </div>
           <div className="flex items-center gap-2">
-            <button type="button" className="btn-ghost btn-sm" onClick={() => setTocOpen(true)}>
+            <button type="button" className="btn-ghost btn-sm" onClick={openToc}>
               <List className="h-3.5 w-3.5" /> 目录
             </button>
             <button type="button" className="btn-ghost btn-sm" onClick={() => setSettingsOpen(value => !value)}>
@@ -214,7 +239,7 @@ export function ReaderPage() {
             ) : (
               <span />
             )}
-            <button type="button" className="btn-ghost btn-sm" onClick={() => setTocOpen(true)}>
+            <button type="button" className="btn-ghost btn-sm" onClick={openToc}>
               <BookOpen className="h-3.5 w-3.5" /> 目录
             </button>
             {data.next !== null ? (
@@ -255,14 +280,15 @@ export function ReaderPage() {
                 aria-label="搜索章节标题"
               />
               <p className="mt-2 text-[10px] text-ink-300">
-                {tocQuery.trim()
-                  ? `匹配 ${tocChapters.length} 章${tocChapters.length >= 300 ? '（已截断）' : ''}`
-                  : book.chapters.length > 400
-                    ? `共 ${book.chapters.length} 章，显示当前章节附近 200 章`
-                    : `共 ${book.chapters.length} 章`}
+                {tocKeyword
+                  ? `匹配 ${tocChaptersQuery.data?.total ?? 0} 章`
+                  : `共 ${tocChaptersQuery.data?.chapterCount ?? book.chapterCount} 章`}
               </p>
             </div>
             <div className="scrollbar-thin flex-1 overflow-y-auto px-3 py-2">
+              {tocChaptersQuery.isLoading ? (
+                <p className="py-8 text-center text-xs text-ink-300">正在载入目录…</p>
+              ) : null}
               {tocChapters.map(chapter => (
                 <button
                   key={chapter.index}
@@ -281,8 +307,25 @@ export function ReaderPage() {
                   <ChevronRight className="h-3 w-3 shrink-0 opacity-50" />
                 </button>
               ))}
-              {!tocChapters.length ? <p className="py-8 text-center text-xs text-ink-300">没有匹配的章节</p> : null}
+              {!tocChaptersQuery.isLoading && !tocChapters.length ? (
+                <p className="py-8 text-center text-xs text-ink-300">
+                  {tocKeyword ? '没有匹配的章节' : '章节还未解析完成'}
+                </p>
+              ) : null}
             </div>
+            {tocChaptersQuery.data && tocChaptersQuery.data.total > TOC_PAGE_SIZE ? (
+              <div className="border-t border-ink-900/10 px-3 py-3">
+                <Pagination
+                  page={tocPage}
+                  pageSize={TOC_PAGE_SIZE}
+                  total={tocChaptersQuery.data.total}
+                  onChange={setTocPage}
+                  showEdges
+                  showJump
+                  windowSize={3}
+                />
+              </div>
+            ) : null}
           </aside>
         </div>
       ) : null}

@@ -1,33 +1,34 @@
-import { useMemo, useState } from 'react';
+import { useEffect, useRef, useState } from 'react';
 import { Link, useNavigate, useParams } from 'react-router-dom';
-import { useQuery } from '@tanstack/react-query';
+import { keepPreviousData, useQuery } from '@tanstack/react-query';
 import {
   ArrowLeft,
   BookOpen,
   CalendarDays,
   Download,
-  FileText,
-  Hash,
   ListTree,
-  Search,
-  User
+  Search
 } from 'lucide-react';
-import type { BookDetail } from '@inkseek/shared';
-import { formatDate, formatFileSize, formatNumber, formatWordCount } from '@inkseek/shared';
+import type { BookDetail, ChapterListPayload } from '@inkseek/shared';
+import { formatDate, formatNumber, formatWordCount } from '@inkseek/shared';
 import { api } from '../lib/api';
 import { useReaderStore } from '../stores/reader';
 import { Badge } from '../components/ui/Badge';
 import { Button } from '../components/ui/Button';
+import { Pagination } from '../components/ui/Pagination';
 import { ErrorState, LoadingBlock } from '../components/ui/State';
 
 const FALLBACK = '/fallback-cover.svg';
+const CHAPTER_PAGE_SIZE = 100;
 
 export function BookPage() {
   const { id = '' } = useParams();
   const navigate = useNavigate();
   const progress = useReaderStore(state => state.progress[id]);
   const [chapterFilter, setChapterFilter] = useState('');
-  const [showAll, setShowAll] = useState(false);
+  const [chapterKeyword, setChapterKeyword] = useState('');
+  const [chapterPage, setChapterPage] = useState(1);
+  const catalogRef = useRef<HTMLElement>(null);
 
   const { data, isLoading, error, refetch } = useQuery({
     queryKey: ['book', id],
@@ -35,12 +36,31 @@ export function BookPage() {
     enabled: Boolean(id)
   });
 
-  const filteredChapters = useMemo(() => {
-    if (!data) return [];
-    const keyword = chapterFilter.trim();
-    const list = keyword ? data.chapters.filter(chapter => chapter.title.includes(keyword)) : data.chapters;
-    return showAll || keyword ? list : list.slice(0, 60);
-  }, [data, chapterFilter, showAll]);
+  const chaptersQuery = useQuery({
+    queryKey: ['book-chapters', id, chapterPage, chapterKeyword],
+    queryFn: () =>
+      api<ChapterListPayload>(
+        `/api/books/${id}/chapters?page=${chapterPage}&pageSize=${CHAPTER_PAGE_SIZE}${
+          chapterKeyword ? `&q=${encodeURIComponent(chapterKeyword)}` : ''
+        }`
+      ),
+    enabled: Boolean(id),
+    placeholderData: keepPreviousData
+  });
+
+  useEffect(() => {
+    const timer = window.setTimeout(() => {
+      setChapterKeyword(chapterFilter.trim());
+      setChapterPage(1);
+    }, 300);
+    return () => window.clearTimeout(timer);
+  }, [chapterFilter]);
+
+  useEffect(() => {
+    setChapterPage(1);
+    setChapterFilter('');
+    setChapterKeyword('');
+  }, [id]);
 
   if (isLoading) return <div className="container-page py-16"><LoadingBlock label="正在翻开这本书" /></div>;
   if (error || !data)
@@ -50,7 +70,13 @@ export function BookPage() {
       </div>
     );
 
-  const startChapter = progress !== undefined && progress < data.chapters.length ? progress : 0;
+  const startChapter = progress !== undefined && progress < data.chapterCount ? progress : 0;
+  const chapters = chaptersQuery.data?.chapters || [];
+
+  function goToChapterPage(next: number) {
+    setChapterPage(next);
+    catalogRef.current?.scrollIntoView({ behavior: 'smooth', block: 'start' });
+  }
 
   return (
     <div className="container-page py-10">
@@ -74,7 +100,7 @@ export function BookPage() {
           </div>
 
           <div className="mx-auto mt-6 w-[240px] space-y-2 lg:mx-0 lg:w-full">
-            {data.chapters.length ? (
+            {data.chapterCount ? (
               <Button
                 className="w-full"
                 onClick={() => navigate(`/read/${data.id}/${startChapter}`)}
@@ -99,14 +125,10 @@ export function BookPage() {
             <p className="mb-3 text-[10px] font-semibold uppercase tracking-[0.2em] text-ink-300">书籍信息</p>
             <dl className="space-y-2.5">
               {[
-                { icon: FileText, label: '格式', value: data.fileFormat.toUpperCase() },
-                { icon: Hash, label: '大小', value: formatFileSize(data.fileSize) },
                 { icon: ListTree, label: '章节', value: `${data.chapterCount} 章` },
                 { icon: BookOpen, label: '字数', value: formatWordCount(data.wordCount) },
                 { icon: CalendarDays, label: '首发', value: formatDate(data.firstPublishedAt) },
-                { icon: CalendarDays, label: '完结', value: formatDate(data.completedAt) },
-                { icon: CalendarDays, label: '上架', value: formatDate(data.publishedAt) },
-                { icon: User, label: '来源', value: data.sourceType || '本地导入' }
+                { icon: CalendarDays, label: '完结', value: formatDate(data.completedAt) }
               ].map(item => {
                 const Icon = item.icon;
                 return (
@@ -160,7 +182,7 @@ export function BookPage() {
             </p>
           </div>
 
-          <section className="mt-10">
+          <section ref={catalogRef} className="mt-10 scroll-mt-24">
             <div className="mb-4 flex flex-wrap items-center justify-between gap-3">
               <h2 className="display text-2xl font-bold text-ink-900">章节目录</h2>
               <div className="flex items-center gap-2">
@@ -173,14 +195,18 @@ export function BookPage() {
                     className="w-28 bg-transparent text-xs outline-none placeholder:text-ink-300 sm:w-40"
                   />
                 </div>
-                <span className="text-xs text-ink-300">共 {data.chapterCount} 章</span>
+                <span className="text-xs text-ink-300">
+                  {chapterKeyword ? `匹配 ${chaptersQuery.data?.total ?? 0} 章` : `共 ${data.chapterCount} 章`}
+                </span>
               </div>
             </div>
 
-            {data.chapters.length ? (
+            {chaptersQuery.isLoading ? (
+              <LoadingBlock label="正在载入目录" />
+            ) : chapters.length ? (
               <>
                 <div className="grid grid-cols-1 gap-x-6 sm:grid-cols-2 xl:grid-cols-3">
-                  {filteredChapters.map(chapter => (
+                  {chapters.map(chapter => (
                     <Link
                       key={chapter.index}
                       to={`/read/${data.id}/${chapter.index}`}
@@ -191,19 +217,19 @@ export function BookPage() {
                     </Link>
                   ))}
                 </div>
-                {!chapterFilter && data.chapters.length > 60 ? (
-                  <button
-                    type="button"
-                    onClick={() => setShowAll(value => !value)}
-                    className="btn-ghost btn-sm mt-5"
-                  >
-                    {showAll ? '收起目录' : `展开全部 ${data.chapters.length} 章`}
-                  </button>
-                ) : null}
+                <Pagination
+                  className="mt-6"
+                  page={chapterPage}
+                  pageSize={CHAPTER_PAGE_SIZE}
+                  total={chaptersQuery.data?.total ?? 0}
+                  onChange={goToChapterPage}
+                  showEdges
+                  showJump
+                />
               </>
             ) : (
               <p className="rounded-xl border border-dashed border-ink-900/15 px-4 py-8 text-center text-sm text-ink-300">
-                章节还未解析完成。
+                {chapterKeyword ? '没有找到匹配的章节。' : '章节还未解析完成。'}
               </p>
             )}
           </section>

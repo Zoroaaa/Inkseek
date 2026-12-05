@@ -68,17 +68,22 @@ publicRoutes.get('/books/:id/chapters', async c => {
   if (!id) throw new AppError('BAD_REQUEST');
   await requirePublishedBook(c.env, id);
   const page = parseIntParam(c.req.query('page'), 1, 1, 1_000_000);
-  const pageSize = parseIntParam(c.req.query('pageSize'), 200, 20, 500);
+  const pageSize = parseIntParam(c.req.query('pageSize'), 100, 1, 200);
+  const keyword = (c.req.query('q') || '').trim().slice(0, 50);
   const manifest = await readManifest(c.env, id);
-  if (!manifest) return ok(c, { chapters: [], total: 0, page, pageSize });
+  const allChapters = manifest?.chapters || [];
+  const matched = keyword
+    ? allChapters.filter(chapter => chapter.title.toLowerCase().includes(keyword.toLowerCase()))
+    : allChapters;
   const start = (page - 1) * pageSize;
   return ok(c, {
-    chapters: manifest.chapters.slice(start, start + pageSize).map(chapter => ({
+    chapters: matched.slice(start, start + pageSize).map(chapter => ({
       index: chapter.index,
       title: chapter.title,
       chars: chapter.chars
     })),
-    total: manifest.chapters.length,
+    total: matched.length,
+    chapterCount: allChapters.length,
     page,
     pageSize
   });
