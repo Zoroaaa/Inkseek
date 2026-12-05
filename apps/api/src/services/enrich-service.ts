@@ -4,7 +4,7 @@ import { getBookRow, rowLocks, updateBookRow, setBookAliases } from '../reposito
 import { ensureAuthor } from '../repositories/authors';
 import { getImportByBookId, updateImportItem } from '../repositories/imports';
 import { recordEnrichment } from '../repositories/enrichment';
-import { createCoverCandidate, listCoverCandidates } from '../repositories/covers';
+import { createCoverCandidate, isBaikeLogoCover, listCoverCandidates } from '../repositories/covers';
 import { getSettings, settingNumber } from '../repositories/settings';
 import { listCategories, setBookTagsByName } from '../repositories/taxonomy';
 import { chunkKey, readManifest } from '../pipelines/derived';
@@ -153,8 +153,8 @@ export async function processEnrichJob(
   let tags = book.tag_names ? book.tag_names.split('|').filter(Boolean) : [];
   let coverKey = book.cover_key || '';
   let coverSource = book.cover_source || '';
-  // 百科 og:image 固定是站点 logo，旧数据里的百科封面需要作废并重新生成
-  if (coverSource === 'baike' && !coverLocked) {
+  // 只有确实抓到百科站点 logo 的封面才作废；百科来源的真实书籍封面保留
+  if (coverSource === 'baike' && !coverLocked && (await isBaikeLogoCover(env.DB, book.id, coverKey))) {
     coverKey = '';
     coverSource = '';
   }
@@ -301,7 +301,11 @@ export async function processEnrichJob(
 
   // 3. 封面候选下载（跳过已抓过的来源 URL，最多 3 个源）
   if (book.cover_source === 'baike' && !coverLocked) {
-    await env.DB.prepare("DELETE FROM cover_candidates WHERE book_id = ? AND source = 'baike'").bind(book.id).run();
+    await env.DB.prepare(
+      "DELETE FROM cover_candidates WHERE book_id = ? AND source = 'baike' AND source_url LIKE '%cms/static/baike.png%'"
+    )
+      .bind(book.id)
+      .run();
   }
   const existingCovers = await listCoverCandidates(env.DB, book.id);
   const knownCoverUrls = new Set(

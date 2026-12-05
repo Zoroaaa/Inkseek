@@ -26,8 +26,8 @@ import {
   listImports,
   updateImportItem
 } from '../repositories/imports';
-import { getJob, jobHealth, listJobs, retryJob, JOB_LEASE_MS } from '../repositories/jobs';
-import { recoverStale } from '../jobs/consumer';
+import { getJob, jobHealth, listJobs, retryJob } from '../repositories/jobs';
+import { recoverStale, retryDeadJobs, staleBeforeNow } from '../jobs/consumer';
 import {
   createCategory,
   createTag,
@@ -626,8 +626,8 @@ adminRoutes.post('/ai-audit/findings/:id/ignore', async c => {
 });
 
 adminRoutes.get('/health', async c => {
-  const now = Date.now();
-  return ok(c, await jobHealth(c.env.DB, now - JOB_LEASE_MS * 2));
+  const staleBefore = await staleBeforeNow(c.env);
+  return ok(c, await jobHealth(c.env.DB, staleBefore));
 });
 
 adminRoutes.get('/data-issues', async c => {
@@ -646,17 +646,20 @@ adminRoutes.get('/data-issues', async c => {
 adminRoutes.get('/jobs', async c => {
   const page = parseIntParam(c.req.query('page'), 1, 1, 1_000_000);
   const pageSize = parseIntParam(c.req.query('pageSize'), 20, 1, 100);
+  const staleBefore = await staleBeforeNow(c.env);
   const { rows, total } = await listJobs(c.env.DB, {
     page,
     pageSize,
     status: c.req.query('status') || undefined,
-    type: c.req.query('type') || undefined
+    type: c.req.query('type') || undefined,
+    staleBefore
   });
   return ok(c, {
     items: rows.map(job => ({
       id: job.id,
       type: job.type,
       status: job.status,
+      stale: job.status === 'running' && (job.updated_at ?? job.started_at ?? 0) < staleBefore,
       attempts: job.attempts,
       maxAttempts: job.max_attempts,
       lastError: job.last_error,
@@ -672,6 +675,11 @@ adminRoutes.get('/jobs', async c => {
 
 adminRoutes.post('/jobs/recover-stale', async c => {
   const result = await recoverStale(c.env);
+  return ok(c, result);
+});
+
+adminRoutes.post('/jobs/retry-dead', async c => {
+  const result = await retryDeadJobs(c.env);
   return ok(c, result);
 });
 
@@ -744,6 +752,9 @@ adminRoutes.put('/settings', async c => {
   }
   if (input.auto_enrich_batch_size !== undefined) {
     patch.auto_enrich_batch_size = String(input.auto_enrich_batch_size);
+  }
+  if (input.job_stale_minutes !== undefined) {
+    patch.job_stale_minutes = String(input.job_stale_minutes);
   }
   if (input.ai_audit_use_ai !== undefined) {
     patch.ai_audit_use_ai = input.ai_audit_use_ai ? 'true' : 'false';

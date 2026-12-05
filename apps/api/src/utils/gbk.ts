@@ -13,22 +13,30 @@ const GBK_TABLE = "丂丄丅丆丏丒丗丟丠両丣並丩丮丯丱丳丵丷丼�
 
 let reverseMap: Map<string, number> | null = null;
 
-/** GBK 解码：ASCII 单字节原样返回，双字节按表查 */
+/** GBK 解码：ASCII 单字节原样返回，双字节按表查。分块拼接，避免大文件逐字符拼接拖慢 CPU。 */
 export function decodeGbk(bytes: Uint8Array): string {
-  let out = '';
+  const parts: string[] = [];
+  let codes: number[] = [];
+  const flush = () => {
+    if (!codes.length) return;
+    parts.push(String.fromCharCode(...codes));
+    codes = [];
+  };
   for (let i = 0; i < bytes.length; i++) {
     const b = bytes[i]!;
     if (b < 0x80) {
-      out += String.fromCharCode(b);
-      continue;
+      codes.push(b);
+    } else {
+      const next = bytes[i + 1];
+      if (next === undefined) break;
+      const ch = GBK_TABLE[(b - HI_START) * LO_COUNT + (next - LO_START)];
+      codes.push(ch && ch !== '\uFFFD' ? ch.charCodeAt(0) : 0xfffd);
+      i++;
     }
-    const next = bytes[i + 1];
-    if (next === undefined) break;
-    const ch = GBK_TABLE[(b - HI_START) * LO_COUNT + (next - LO_START)];
-    out += ch && ch !== '\uFFFD' ? ch : '\uFFFD';
-    i++;
+    if (codes.length >= 4096) flush();
   }
-  return out;
+  flush();
+  return parts.join('');
 }
 
 /** GBK 编码：表内未收录的字符降级为 '?'，与浏览器提交 GBK 表单的行为一致 */

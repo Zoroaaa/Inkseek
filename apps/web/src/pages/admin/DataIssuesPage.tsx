@@ -15,6 +15,7 @@ interface DataIssueRule {
   label: string;
   description: string;
   severity: 'error' | 'warning';
+  action: 're-enrich' | 're-parse';
 }
 
 interface DataIssueItem {
@@ -59,10 +60,10 @@ export function DataIssuesPage() {
   }, [rule, page]);
 
   const rerun = useMutation({
-    mutationFn: (ids: string[]) =>
+    mutationFn: ({ ids, action }: { ids: string[]; action: 're-enrich' | 're-parse' }) =>
       postJson<{ processed: number; failed: Array<{ id: string; error: string }> }>('/api/admin/books/batch', {
         ids,
-        action: 're-enrich'
+        action
       }),
     onSuccess: async result => {
       const failed = result.failed?.length || 0;
@@ -116,11 +117,11 @@ export function DataIssuesPage() {
             <button
               type="button"
               className="btn-primary btn-sm"
-              onClick={() => rerun.mutate([...selected])}
+              onClick={() => rerun.mutate({ ids: [...selected], action: activeRule?.action || 're-enrich' })}
               disabled={!selected.size || rerun.isPending}
             >
               <RefreshCw className={cn('h-3.5 w-3.5', rerun.isPending && 'animate-spin')} />
-              批量重跑补全（{selected.size}）
+              {activeRule?.action === 're-parse' ? '批量重跑解析' : '批量重跑补全'}（{selected.size}）
             </button>
           </>
         }
@@ -236,8 +237,10 @@ export function DataIssuesPage() {
                           <button
                             type="button"
                             className="btn-icon h-7 w-7"
-                            title="重跑补全"
-                            onClick={() => rerun.mutate([item.bookId])}
+                            title={activeRule?.action === 're-parse' ? '重跑解析' : '重跑补全'}
+                            onClick={() =>
+                              rerun.mutate({ ids: [item.bookId], action: activeRule?.action || 're-enrich' })
+                            }
                             disabled={rerun.isPending}
                           >
                             <RefreshCw className="h-3 w-3" />

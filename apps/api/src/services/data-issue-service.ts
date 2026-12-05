@@ -22,6 +22,7 @@ export interface DataIssueRuleInfo {
   label: string;
   description: string;
   severity: DataIssueSeverity;
+  action: 're-enrich' | 're-parse';
 }
 
 interface ScanResult {
@@ -60,19 +61,25 @@ function toItem(row: IssueBookRow, issue: string, detail: string): DataIssueItem
 }
 
 async function scanBaikeCovers(env: Env, page: number, pageSize: number): Promise<ScanResult> {
-  const where = "cover_source = 'baike' AND merged_into IS NULL";
-  const count = await env.DB.prepare(`SELECT COUNT(*) AS count FROM books WHERE ${where}`).first<{ count: number }>();
+  const where =
+    "b.merged_into IS NULL AND cc.source = 'baike' AND cc.source_url LIKE '%cms/static/baike.png%'";
+  const count = await env.DB.prepare(
+    `SELECT COUNT(*) AS count FROM books b
+     JOIN cover_candidates cc ON cc.book_id = b.id AND cc.cover_key = b.cover_key
+     WHERE ${where}`
+  ).first<{ count: number }>();
   const rows = await env.DB.prepare(
     `SELECT b.id, b.title, a.name AS author_name, b.cover_key, b.status, b.updated_at
      FROM books b
      LEFT JOIN authors a ON a.id = b.author_id
-     WHERE b.cover_source = 'baike' AND b.merged_into IS NULL
+     JOIN cover_candidates cc ON cc.book_id = b.id AND cc.cover_key = b.cover_key
+     WHERE ${where}
      ORDER BY b.updated_at DESC LIMIT ? OFFSET ?`
   )
     .bind(pageSize, (page - 1) * pageSize)
     .all<IssueBookRow>();
   return {
-    items: rows.results.map(row => toItem(row, 'baike_cover', '当前封面来自百度百科 logo')),
+    items: rows.results.map(row => toItem(row, 'baike_cover', '当前封面是百度百科站点 logo')),
     total: count?.count ?? 0
   };
 }
@@ -121,6 +128,32 @@ async function scanBaikeAuthors(
   return { items: matched.slice(start, start + pageSize), total: matched.length };
 }
 
+async function scanStuckBooks(
+  env: Env,
+  status: 'enriching' | 'imported',
+  issue: string,
+  detail: string,
+  page: number,
+  pageSize: number
+): Promise<ScanResult> {
+  const before = Date.now() - 60 * 60 * 1000;
+  const count = await env.DB.prepare(
+    'SELECT COUNT(*) AS count FROM books b WHERE b.merged_into IS NULL AND b.status = ? AND b.updated_at < ?'
+  )
+    .bind(status, before)
+    .first<{ count: number }>();
+  const rows = await env.DB.prepare(
+    `SELECT b.id, b.title, a.name AS author_name, b.cover_key, b.status, b.updated_at
+     FROM books b
+     LEFT JOIN authors a ON a.id = b.author_id
+     WHERE b.merged_into IS NULL AND b.status = ? AND b.updated_at < ?
+     ORDER BY b.updated_at ASC LIMIT ? OFFSET ?`
+  )
+    .bind(status, before, pageSize, (page - 1) * pageSize)
+    .all<IssueBookRow>();
+  return { items: rows.results.map(row => toItem(row, issue, detail)), total: count?.count ?? 0 };
+}
+
 /**
  * 问题规则注册表。新增规则时只需在这里加一项，前端标签页会自动出现。
  * scan 返回当前规则命中的书籍，按 page/pageSize 自行分页。
@@ -129,8 +162,9 @@ const RULES: DataIssueRule[] = [
   {
     id: 'baike_cover',
     label: '百科 logo 封面',
-    description: '百度百科 og:image 固定是站点 logo，被误存成书籍封面。重跑补全会作废旧封面并重新生成。',
+    description: '当前封面实际是百度百科站点 logo（cms/static/baike.png）。重跑补全会作废旧封面并重新生成。',
     severity: 'error',
+    action: 're-enrich',
     scan: scanBaikeCovers
   },
   {
@@ -138,6 +172,7 @@ const RULES: DataIssueRule[] = [
     label: '百科作者不符',
     description: '元数据来自百科，但百科词条作者与书籍作者不一致，简介、分类、标签可能已经写错。',
     severity: 'error',
+    action: 're-enrich',
     scan: (env, page, pageSize) => scanBaikeAuthors(env, 'baike_author_mismatch', page, pageSize)
   },
   {
@@ -145,7 +180,26 @@ const RULES: DataIssueRule[] = [
     label: '百科作者未校验',
     description: '元数据来自百科，但书籍或词条缺少作者，无法确认是否同一本书，建议重跑补全或人工核对。',
     severity: 'warning',
+    action: 're-enrich',
     scan: (env, page, pageSize) => scanBaikeAuthors(env, 'baike_author_unverified', page, pageSize)
+  },
+  {
+    id: 'book_stuck_enriching',
+    label: '补全卡住',
+    description: '书籍停在「整理中」超过 1 小时，通常是对应补全任务已中断。可批量重跑补全。',
+    severity: 'warning',
+    action: 're-enrich',
+    scan: (env, page, pageSize) =>
+      scanStuckBooks(env, 'enriching', 'book_stuck_enriching', '补全任务可能已中断', page, pageSize)
+  },
+  {
+    id: 'book_stuck_imported',
+    label: '解析卡住',
+    description: '书籍停在「已导入」超过 1 小时，通常是解析任务已中断。可批量重跑解析。',
+    severity: 'warning',
+    action: 're-parse',
+    scan: (env, page, pageSize) =>
+      scanStuckBooks(env, 'imported', 'book_stuck_imported', '解析任务可能已中断', page, pageSize)
   }
 ];
 
@@ -167,6 +221,6 @@ export async function scanDataIssues(
     page: input.page,
     pageSize: input.pageSize,
     rule: rule.id,
-    rules: RULES.map(({ id, label, description, severity }) => ({ id, label, description, severity }))
+    rules: RULES.map(({ id, label, description, severity, action }) => ({ id, label, description, severity, action }))
   };
 }

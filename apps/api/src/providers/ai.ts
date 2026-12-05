@@ -196,11 +196,17 @@ async function runWorkersAi(
   maxTokens: number,
   temperature: number
 ): Promise<ChatResult> {
-  const response = (await env.AI.run(model as never, {
-    messages,
-    max_tokens: maxTokens,
-    temperature
-  } as never)) as unknown;
+  const response = (await Promise.race([
+    env.AI.run(model as never, {
+      messages,
+      max_tokens: maxTokens,
+      temperature
+    } as never),
+    // Workers AI 没有内置超时；避免一次挂起的调用拖死整个补全任务
+    new Promise<never>((_, reject) => {
+      setTimeout(() => reject(new Error('Workers AI 调用超时（60 秒）')), 60_000);
+    })
+  ])) as unknown;
 
   let content = '';
   let tokensIn = 0;

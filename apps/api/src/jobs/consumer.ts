@@ -1,8 +1,10 @@
 import type { Env, JobMessage, JobType } from '../types';
-import { claimJob, jobHealth, markJobDead, markJobFailure, markJobSuccess, recoverStaleJobs, JOB_LEASE_MS } from '../repositories/jobs';
+import { claimJob, heartbeatJob, jobHealth, markJobDead, markJobFailure, markJobSuccess, recoverStaleJobs, retryJob, type JobRow } from '../repositories/jobs';
 import { cleanupLoginAttempts, deleteExpiredSessions } from '../repositories/users';
 import { cleanupJobs } from '../repositories/jobs';
-import { getSettings } from '../repositories/settings';
+import { getSettings, settingNumber } from '../repositories/settings';
+import { getBookRow, updateBookRow } from '../repositories/books';
+import { getImportByBookId, updateImportItem } from '../repositories/imports';
 import { processParseJob } from '../services/parse-service';
 import { processEnrichJob } from '../services/enrich-service';
 import { processIndexJob } from '../services/index-service';
@@ -11,6 +13,33 @@ import { processOrganizeJob } from '../services/storage-organize-service';
 import { processAuditJob } from '../services/ai-audit-service';
 
 const DAY = 24 * 60 * 60 * 1000;
+/** 单个任务最多执行 12 分钟，早于 Queue 消费者 15 分钟墙钟限制，让状态能正常回写。 */
+const JOB_TIMEOUT_MS = 12 * 60 * 1000;
+
+function jobBookId(job: JobRow): string | undefined {
+  try {
+    const payload = JSON.parse(job.payload) as { bookId?: unknown };
+    return typeof payload.bookId === 'string' ? payload.bookId : undefined;
+  } catch {
+    return undefined;
+  }
+}
+
+/** 任务最终失败后把书籍状态从中间态释放出来，避免一直停在「整理中/解析中」。 */
+async function reconcileFailedJob(env: Env, type: string, bookId?: string): Promise<void> {
+  if (!bookId) return;
+  const book = await getBookRow(env.DB, bookId);
+  if (!book || book.merged_into || book.status === 'archived') return;
+  if (type === 'enrich' && book.status === 'enriching') {
+    await updateBookRow(env.DB, book.id, { status: 'pending_review', updated_at: Date.now() });
+    return;
+  }
+  if (type === 'parse' && (book.status === 'imported' || book.status === 'parsing')) {
+    await updateBookRow(env.DB, book.id, { status: 'failed', updated_at: Date.now() });
+    const item = await getImportByBookId(env.DB, book.id);
+    if (item) await updateImportItem(env.DB, item.id, { status: 'failed', error: '解析任务多次执行失败' });
+  }
+}
 
 /** 可选的告警 Webhook：仅在存在僵死/死信任务时发送。 */
 async function notifyJobAlert(env: Env, health: { queued: number; running: number; stale: number; dead: number }): Promise<void> {
@@ -34,14 +63,49 @@ export interface RecoverStaleResult {
   dead: number;
 }
 
+/** 任务超过该时间没有心跳就判定为僵死；后台可配置，默认 10 分钟。 */
+async function staleMinutes(env: Env): Promise<number> {
+  const settings = await getSettings(env.DB);
+  return Math.max(10, Math.min(120, Math.round(settingNumber(settings, 'job_stale_minutes', 10))));
+}
+
+export async function staleBeforeNow(env: Env, now = Date.now()): Promise<number> {
+  return now - (await staleMinutes(env)) * 60_000;
+}
+
+/** 一键重试已放弃任务：重置次数并重新投递，每次最多处理一批。 */
+export async function retryDeadJobs(env: Env, limit = 200): Promise<{ retried: number; failed: number }> {
+  const rows = await env.DB.prepare(
+    "SELECT * FROM jobs WHERE status = 'dead' ORDER BY updated_at ASC LIMIT ?"
+  )
+    .bind(limit)
+    .all<JobRow>();
+  let retried = 0;
+  let failed = 0;
+  for (const job of rows.results) {
+    try {
+      await retryJob(env.DB, job.id);
+      const payload = JSON.parse(job.payload) as Record<string, unknown>;
+      await env.JOBS.send({ jobId: job.id, type: job.type as JobType, ...payload } as JobMessage);
+      retried += 1;
+    } catch (error) {
+      const message = error instanceof Error ? error.message : '未知错误';
+      await markJobDead(env.DB, job.id, `重新入队失败：${message}`).catch(() => undefined);
+      failed += 1;
+    }
+  }
+  return { retried, failed };
+}
+
 /** 回收 Worker 崩溃后卡在 running 的任务：未达上限的重新入队，已达上限的转 dead。 */
-export async function recoverStale(
-  env: Env,
-  staleBefore = Date.now() - JOB_LEASE_MS * 2
-): Promise<RecoverStaleResult> {
-  const { requeue, dead } = await recoverStaleJobs(env.DB, staleBefore);
+export async function recoverStale(env: Env, staleBefore?: number): Promise<RecoverStaleResult> {
+  const before = staleBefore ?? (await staleBeforeNow(env));
+  const { requeue, dead, deadJobs } = await recoverStaleJobs(env.DB, before);
   let requeued = 0;
   let discarded = dead;
+  for (const job of deadJobs) {
+    await reconcileFailedJob(env, job.type, jobBookId(job)).catch(() => undefined);
+  }
   for (const job of requeue) {
     try {
       const payload = JSON.parse(job.payload) as Record<string, unknown>;
@@ -69,8 +133,8 @@ export async function runCleanup(env: Env): Promise<void> {
     .bind(now, now - 30 * 60 * 1000)
     .run();
 
-  // 回收 Worker 崩溃后卡在 running 的任务，并把可重试的重新投递回队列
-  const staleBefore = now - JOB_LEASE_MS * 2;
+  // 回收 Worker 崩溃后卡在 running 的任务（心跳超过配置时间未刷新），并把可重试的重新投递回队列
+  const staleBefore = await staleBeforeNow(env, now);
   const recovered = await recoverStale(env, staleBefore);
 
   const health = await jobHealth(env.DB, staleBefore);
@@ -135,16 +199,30 @@ async function processOne(env: Env, message: { body: JobMessage; ack: () => void
     message.ack();
     return;
   }
+  // 长任务每分钟续租一次，避免超过 10 分钟后被误判为僵死任务
+  const heartbeat = setInterval(() => {
+    heartbeatJob(env.DB, body.jobId).catch(() => undefined);
+  }, 60_000);
+  // 先于平台 15 分钟墙钟限制主动中止，保证任务状态能写回并进入重试
+  const executionTimeout = new Promise<never>((_, reject) => {
+    setTimeout(() => reject(new Error('任务执行超过 12 分钟，已中止')), JOB_TIMEOUT_MS);
+  });
   try {
-    await execute(env, body);
+    await Promise.race([execute(env, body), executionTimeout]);
     await markJobSuccess(env.DB, body.jobId);
     message.ack();
   } catch (error) {
     const reason = error instanceof Error ? error.message : String(error);
     console.error('[inkseek] job failed', { jobId: body.jobId, type: body.type, reason });
     const retry = await markJobFailure(env.DB, body.jobId, reason);
-    if (retry) message.retry({ delaySeconds: 20 });
-    else message.ack();
+    if (retry) {
+      message.retry({ delaySeconds: 20 });
+    } else {
+      await reconcileFailedJob(env, body.type, body.bookId).catch(() => undefined);
+      message.ack();
+    }
+  } finally {
+    clearInterval(heartbeat);
   }
 }
 

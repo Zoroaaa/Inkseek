@@ -125,6 +125,7 @@ export const settingsSchema = z.object({
   auto_enrich_enabled: z.boolean().optional(),
   auto_enrich_interval_minutes: z.number().int().min(15).max(1440).optional(),
   auto_enrich_batch_size: z.number().int().min(1).max(200).optional(),
+  job_stale_minutes: z.number().int().min(10).max(120).optional(),
   ai_audit_use_ai: z.boolean().optional(),
   ai_audit_batch_size: z.number().int().min(1).max(500).optional(),
   metadata_providers: z.string().max(200).optional(),

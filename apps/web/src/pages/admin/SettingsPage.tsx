@@ -54,6 +54,7 @@ const DEFAULTS = {
   auto_enrich_enabled: 'false',
   auto_enrich_interval_minutes: '30',
   auto_enrich_batch_size: '50',
+  job_stale_minutes: '10',
   ai_audit_use_ai: 'true',
   ai_audit_batch_size: '100',
   search_mode: 'fts',
@@ -149,6 +150,7 @@ export function SettingsPage() {
       auto_enrich_enabled: String(data.auto_enrich_enabled ?? 'false'),
       auto_enrich_interval_minutes: String(data.auto_enrich_interval_minutes ?? '30'),
       auto_enrich_batch_size: String(data.auto_enrich_batch_size ?? '50'),
+      job_stale_minutes: String(data.job_stale_minutes ?? '10'),
       ai_audit_use_ai: String(data.ai_audit_use_ai ?? 'true'),
       ai_audit_batch_size: String(data.ai_audit_batch_size ?? '100'),
       search_mode: String(data.search_mode || 'fts'),
@@ -196,6 +198,7 @@ export function SettingsPage() {
         auto_enrich_enabled: form.auto_enrich_enabled === 'true',
         auto_enrich_interval_minutes: Number(form.auto_enrich_interval_minutes),
         auto_enrich_batch_size: Number(form.auto_enrich_batch_size),
+        job_stale_minutes: Number(form.job_stale_minutes),
         ai_audit_use_ai: form.ai_audit_use_ai === 'true',
         ai_audit_batch_size: Number(form.ai_audit_batch_size),
         search_mode: form.search_mode,
@@ -671,6 +674,15 @@ export function SettingsPage() {
                 />
               </Field>
             </div>
+            <Field label="僵死任务判定（分钟）" hint="10-120，默认 10；任务超过该时间没有心跳就自动回收，未达重试上限的重新入队">
+              <Input
+                type="number"
+                min={10}
+                max={120}
+                value={form.job_stale_minutes}
+                onChange={event => setForm({ ...form, job_stale_minutes: event.target.value })}
+              />
+            </Field>
             <label className="flex items-center justify-between gap-4 rounded-xl border border-ink-900/10 bg-white/40 px-4 py-3">
               <span>
                 <span className="block text-sm font-medium text-ink-900">AI 查重时调用模型确认</span>

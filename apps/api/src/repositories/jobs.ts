@@ -42,12 +42,20 @@ export async function claimJob(db: D1Database, id: string): Promise<JobRow | nul
     .prepare(
       `UPDATE jobs SET status = 'running', attempts = attempts + 1, started_at = ?, updated_at = ?
        WHERE id = ? AND attempts < max_attempts
-         AND (status = 'queued' OR (status = 'running' AND COALESCE(started_at, 0) < ?))`
+         AND (status = 'queued' OR (status = 'running' AND COALESCE(updated_at, started_at, 0) < ?))`
     )
     .bind(now, now, id, now - JOB_LEASE_MS)
     .run();
   if (!result.meta.changes) return null;
   return getJob(db, id);
+}
+
+/** 长任务心跳：刷新 updated_at，避免执行中的任务被租约回收误判为僵死。 */
+export async function heartbeatJob(db: D1Database, id: string): Promise<void> {
+  await db
+    .prepare("UPDATE jobs SET updated_at = ? WHERE id = ? AND status = 'running'")
+    .bind(Date.now(), id)
+    .run();
 }
 
 export async function getJob(db: D1Database, id: string): Promise<JobRow | null> {
@@ -75,11 +83,14 @@ export async function markJobFailure(db: D1Database, id: string, error: string):
 
 export async function listJobs(
   db: D1Database,
-  input: { page: number; pageSize: number; status?: string; type?: string }
+  input: { page: number; pageSize: number; status?: string; type?: string; staleBefore?: number }
 ): Promise<{ rows: JobRow[]; total: number }> {
   const where: string[] = ['1 = 1'];
-  const bindings: string[] = [];
-  if (input.status) {
+  const bindings: Array<string | number> = [];
+  if (input.status === 'stale') {
+    where.push("status = 'running' AND COALESCE(updated_at, started_at, 0) < ?");
+    bindings.push(input.staleBefore ?? Date.now());
+  } else if (input.status) {
     where.push('status = ?');
     bindings.push(input.status);
   }
@@ -122,13 +133,13 @@ export async function markJobDead(db: D1Database, id: string, error: string): Pr
 export async function recoverStaleJobs(
   db: D1Database,
   staleBefore: number
-): Promise<{ requeue: JobRow[]; dead: number }> {
+): Promise<{ requeue: JobRow[]; dead: number; deadJobs: JobRow[] }> {
   const stale = await db
-    .prepare("SELECT * FROM jobs WHERE status = 'running' AND COALESCE(started_at, 0) < ?")
+    .prepare("SELECT * FROM jobs WHERE status = 'running' AND COALESCE(updated_at, started_at, 0) < ?")
     .bind(staleBefore)
     .all<JobRow>();
   const requeue: JobRow[] = [];
-  let dead = 0;
+  const deadJobs: JobRow[] = [];
   for (const job of stale.results) {
     const exhausted = job.attempts >= job.max_attempts;
     await db
@@ -137,10 +148,10 @@ export async function recoverStaleJobs(
       )
       .bind(exhausted ? 'dead' : 'queued', exhausted ? Date.now() : null, Date.now(), job.id)
       .run();
-    if (exhausted) dead += 1;
+    if (exhausted) deadJobs.push(job);
     else requeue.push(job);
   }
-  return { requeue, dead };
+  return { requeue, dead: deadJobs.length, deadJobs };
 }
 
 export async function jobHealth(db: D1Database, staleBefore: number): Promise<{
@@ -155,7 +166,7 @@ export async function jobHealth(db: D1Database, staleBefore: number): Promise<{
          SUM(CASE WHEN status = 'queued' THEN 1 ELSE 0 END) AS queued,
          SUM(CASE WHEN status = 'running' THEN 1 ELSE 0 END) AS running,
          SUM(CASE WHEN status = 'dead' THEN 1 ELSE 0 END) AS dead,
-         SUM(CASE WHEN status = 'running' AND COALESCE(started_at, 0) < ? THEN 1 ELSE 0 END) AS stale
+         SUM(CASE WHEN status = 'running' AND COALESCE(updated_at, started_at, 0) < ? THEN 1 ELSE 0 END) AS stale
        FROM jobs`
     )
     .bind(staleBefore)

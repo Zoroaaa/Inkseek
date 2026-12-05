@@ -28,7 +28,8 @@
     "enabled": true
   },
   "limits": {
-    "cpu_ms": 30000
+    // 解析大 TXT / 批量元数据补全会超过默认 30 秒 CPU；提高到 2 分钟避免任务被中断后卡在 running
+    "cpu_ms": 120000
   },
   "d1_databases": [
     {
@@ -59,8 +60,9 @@
     "consumers": [
       {
         "queue": "inkseek-jobs",
-        "max_batch_size": 12,
-        "max_batch_timeout": 10,
+        // 一个批次只处理 1 个任务：避免多个重任务共享同一次调用的 CPU 配额
+        "max_batch_size": 1,
+        "max_batch_timeout": 5,
         "max_retries": 3,
         "max_concurrency": 10,
         "dead_letter_queue": "inkseek-jobs-dlq"

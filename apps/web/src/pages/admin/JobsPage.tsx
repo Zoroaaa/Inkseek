@@ -12,6 +12,7 @@ interface Job {
   id: string;
   type: string;
   status: string;
+  stale: boolean;
   attempts: number;
   maxAttempts: number;
   lastError: string | null;
@@ -59,6 +60,17 @@ export function JobsPage() {
     onError: error => toast.error(error instanceof Error ? error.message : '回收失败')
   });
 
+  const retryDead = useMutation({
+    mutationFn: () => postJson<{ retried: number; failed: number }>('/api/admin/jobs/retry-dead'),
+    onSuccess: async data => {
+      toast.success(
+        `已重新入队 ${data.retried} 条已放弃任务${data.failed ? `，失败 ${data.failed} 条` : ''}`
+      );
+      await queryClient.invalidateQueries({ queryKey: ['admin'] });
+    },
+    onError: error => toast.error(error instanceof Error ? error.message : '重试已放弃任务失败')
+  });
+
   return (
     <div>
       <AdminPageHeader
@@ -69,15 +81,26 @@ export function JobsPage() {
             <button
               type="button"
               className="btn-ghost btn-sm"
+              onClick={() => retryDead.mutate()}
+              disabled={retryDead.isPending}
+              title="把所有「已放弃」任务重置次数并重新入队，每次最多 200 条"
+            >
+              <RefreshCw className={cn('h-3.5 w-3.5', retryDead.isPending && 'animate-spin')} />
+              一键重试已放弃
+            </button>
+            <button
+              type="button"
+              className="btn-ghost btn-sm"
               onClick={() => recover.mutate()}
               disabled={recover.isPending}
-              title="回收执行超过 20 分钟的僵死任务：未达上限的重新入队，已达上限的标记为已放弃"
+              title="回收执行超过配置时间的僵死任务：未达上限的重新入队，已达上限的标记为已放弃"
             >
               <RefreshCw className={cn('h-3.5 w-3.5', recover.isPending && 'animate-spin')} />
               回收僵死任务
             </button>
             <select className="input input-sm w-32" value={status} onChange={event => { setStatus(event.target.value); setPage(1); }}>
               <option value="">全部状态</option>
+              <option value="stale">僵死</option>
               <option value="queued">排队中</option>
               <option value="running">执行中</option>
               <option value="success">成功</option>
@@ -103,6 +126,7 @@ export function JobsPage() {
                     <th>尝试</th>
                     <th>错误</th>
                     <th>创建时间</th>
+                    <th>开始时间</th>
                     <th className="text-right">操作</th>
                   </tr>
                 </thead>
@@ -114,18 +138,22 @@ export function JobsPage() {
                         <span
                           className={cn(
                             'badge',
+                            job.stale && 'border-red-500/20 bg-red-500/10 text-red-700',
                             job.status === 'success' && 'border-jade/20 bg-jade/10 text-jade',
                             job.status === 'failed' && 'border-red-500/20 bg-red-500/10 text-red-700',
                             job.status === 'dead' && 'border-red-500/20 bg-red-500/10 text-red-700',
-                            job.status === 'running' && 'border-sky-500/20 bg-sky-500/10 text-sky-700'
+                            job.status === 'running' && !job.stale && 'border-sky-500/20 bg-sky-500/10 text-sky-700'
                           )}
                         >
-                          {job.status}
+                          {job.stale ? '僵死' : job.status}
                         </span>
                       </td>
                       <td>{job.attempts} / {job.maxAttempts}</td>
                       <td className="max-w-[320px] text-[11px] text-red-600"><span className="line-clamp-1">{job.lastError || '—'}</span></td>
                       <td className="whitespace-nowrap text-[11px] text-ink-300">{new Date(job.createdAt).toLocaleString()}</td>
+                      <td className="whitespace-nowrap text-[11px] text-ink-300">
+                        {job.startedAt ? new Date(job.startedAt).toLocaleString() : '—'}
+                      </td>
                       <td>
                         <div className="flex justify-end">
                           <button type="button" className="btn-icon h-7 w-7" title="重试" onClick={() => retry.mutate(job.id)}>

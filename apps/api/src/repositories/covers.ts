@@ -61,6 +61,25 @@ export async function listCoverCandidates(db: D1Database, bookId: string): Promi
   return rows.results;
 }
 
+/** 百度百科的站点 logo 地址；只有命中这个地址的封面才是无效封面。 */
+export function isBaikeLogoUrl(url: string | null | undefined): boolean {
+  return Boolean(url && /cms\/static\/baike\.png/i.test(url));
+}
+
+/** 当前选中的封面是否就是百度百科 logo。 */
+export async function isBaikeLogoCover(
+  db: D1Database,
+  bookId: string,
+  coverKey: string | null | undefined
+): Promise<boolean> {
+  if (!coverKey) return false;
+  const row = await db
+    .prepare('SELECT source_url FROM cover_candidates WHERE book_id = ? AND cover_key = ? LIMIT 1')
+    .bind(bookId, coverKey)
+    .first<{ source_url: string | null }>();
+  return isBaikeLogoUrl(row?.source_url);
+}
+
 export async function getCoverCandidate(db: D1Database, id: string): Promise<CoverCandidateRow | null> {
   return db.prepare('SELECT * FROM cover_candidates WHERE id = ?').bind(id).first<CoverCandidateRow>();
 }

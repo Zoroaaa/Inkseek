@@ -4,7 +4,6 @@ import { sniffMetadataFromText, type SniffedMetadata } from './filename';
 
 export interface TxtParseResult extends ChapterizeResult {
   encoding: string;
-  text: string;
   sniffed: SniffedMetadata;
 }
 
@@ -87,7 +86,6 @@ export function parseTxt(bytes: Uint8Array): TxtParseResult {
     ...chapterized,
     wordCount: chapterized.wordCount || countWords(text),
     encoding,
-    text,
     sniffed
   };
 }
