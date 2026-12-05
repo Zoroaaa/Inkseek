@@ -1,6 +1,7 @@
 import { Suspense } from 'react';
 import { NavLink, Outlet, useNavigate } from 'react-router-dom';
 import {
+  AlertTriangle,
   ArrowLeft,
   BookOpen,
   Boxes,
@@ -26,6 +27,7 @@ const LINKS = [
   { to: '/admin/import', label: '导入', icon: Upload },
   { to: '/admin/books', label: '书籍', icon: BookOpen },
   { to: '/admin/review', label: '待审核', icon: ListChecks },
+  { to: '/admin/data-issues', label: '问题数据', icon: AlertTriangle },
   { to: '/admin/taxonomy', label: '分类标签', icon: Tags },
   { to: '/admin/sources', label: '存储与 AI', icon: Boxes },
   { to: '/admin/jobs', label: '任务', icon: History },

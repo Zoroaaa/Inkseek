@@ -8,7 +8,7 @@ import { createCoverCandidate, listCoverCandidates } from '../repositories/cover
 import { getSettings, settingNumber } from '../repositories/settings';
 import { listCategories, setBookTagsByName } from '../repositories/taxonomy';
 import { chunkKey, readManifest } from '../pipelines/derived';
-import { classifyBookWithAi, parseFilenameWithAi } from '../providers/ai';
+import { classifyBookWithAi, identifyProtagonistWithAi, parseFilenameWithAi } from '../providers/ai';
 import { runMetadataProviders, parseProviderSetting, type ProviderRun } from '../providers/metadata';
 import { downloadCoverToR2, uploadGeneratedCover } from '../providers/covers';
 import { sampleText, stripFootnotes } from '../lib/text';
@@ -17,7 +17,7 @@ import { normalizeTitleKey } from '@inkseek/shared';
 import { indexBook } from './index-service';
 import { organizeBookStorage } from './storage-organize-service';
 
-async function readSample(env: Env, bookId: string): Promise<string> {
+async function readSample(env: Env, bookId: string, headChars = 2500, tailChars = 0): Promise<string> {
   try {
     const manifest = await readManifest(env, bookId);
     if (!manifest || !manifest.chapters.length) return '';
@@ -29,7 +29,23 @@ async function readSample(env: Env, bookId: string): Promise<string> {
       .slice(0, 2)
       .map(chapter => chapter.content)
       .join('\n\n');
-    return sampleText(content, 2500, 500);
+    return sampleText(content, headChars, tailChars);
+  } catch {
+    return '';
+  }
+}
+
+/** 读取正文开头用于识别作者/主角，字符数由设置项控制。 */
+async function readOpening(env: Env, bookId: string, chars: number): Promise<string> {
+  try {
+    const manifest = await readManifest(env, bookId);
+    if (!manifest || !manifest.chapters.length) return '';
+    const first = manifest.chapters[0]!;
+    const object = await env.MEDIA_PRIVATE.get(chunkKey(bookId, first.chunk));
+    if (!object) return '';
+    const chunk = (await object.json()) as { chapters: Array<{ index: number; content: string }> };
+    const content = chunk.chapters[0]?.content || '';
+    return content.replace(/\r\n?/g, '\n').trim().slice(0, chars);
   } catch {
     return '';
   }
@@ -137,6 +153,11 @@ export async function processEnrichJob(
   let tags = book.tag_names ? book.tag_names.split('|').filter(Boolean) : [];
   let coverKey = book.cover_key || '';
   let coverSource = book.cover_source || '';
+  // 百科 og:image 固定是站点 logo，旧数据里的百科封面需要作废并重新生成
+  if (coverSource === 'baike' && !coverLocked) {
+    coverKey = '';
+    coverSource = '';
+  }
   let bestCoverScore = coverSource === 'epub' ? 0.95 : coverKey ? 0.7 : 0;
   const metadata = (() => {
     try {
@@ -146,6 +167,7 @@ export async function processEnrichJob(
     }
   })();
   const aiEnabled = (settings.ai_provider || 'hybrid') !== 'off';
+  let protagonist = typeof metadata.protagonist === 'string' ? metadata.protagonist : '';
 
   // 1. 文件名 AI 兜底：规则置信度低或缺作者时才调用
   if (aiEnabled && (book.confidence < 0.8 || !authorName)) {
@@ -182,10 +204,34 @@ export async function processEnrichJob(
     }
   }
 
+  // 1.5 文件名识别没有作者时，从正文开头识别主角名，供百科校验使用
+  if (aiEnabled && !authorName && !locks.includes('author')) {
+    const openingChars = Math.min(8000, Math.max(200, Math.round(settingNumber(settings, 'ai_opening_chars', 5000))));
+    const opening = await readOpening(env, book.id, openingChars);
+    if (opening) {
+      const identified = await identifyProtagonistWithAi(env, { bookId: book.id, title, opening });
+      if (identified) {
+        if (identified.result.protagonist) protagonist = identified.result.protagonist;
+        await recordEnrichment(env.DB, {
+          bookId: book.id,
+          stage: 'ai_opening',
+          provider: identified.provider,
+          model: identified.model,
+          result: { ...identified.result },
+          confidence: identified.result.confidence,
+          tokensIn: identified.tokensIn,
+          tokensOut: identified.tokensOut,
+          status: 'ok'
+        });
+      }
+    }
+  }
+  if (protagonist) metadata.protagonist = protagonist;
+
   // 2. 元数据抓取
   const providerRuns: ProviderRun[] = await runMetadataProviders(
     env,
-    { title, author: authorName },
+    { title, author: authorName, protagonist: protagonist || undefined },
     parseProviderSetting(settings.metadata_providers)
   );
   for (const run of providerRuns) {
@@ -198,6 +244,22 @@ export async function processEnrichJob(
       status: run.error ? 'error' : 'ok',
       error: run.error
     });
+  }
+
+  // 上次元数据来自百科、但本次确认词条作者与书籍作者矛盾：清掉不可信内容。
+  // 无法校验（author_unverified）时不做清空，保留原数据并交给「问题数据」页人工核对。
+  const previousSourceUrl = typeof metadata.sourceUrl === 'string' ? metadata.sourceUrl : '';
+  const baikeConflict = providerRuns.some(run => run.provider === 'baike' && run.error === 'author_mismatch');
+  const baikeSourced = previousSourceUrl.includes('baike.baidu.com') || book.cover_source === 'baike';
+  if (baikeConflict && baikeSourced) {
+    if (!locks.includes('description')) description = '';
+    if (!categoryLocked) categoryName = '';
+    if (!tagsLocked) tags = [];
+    if (!locks.includes('serial_status')) serialStatus = 'unknown';
+    delete metadata.sourceUrl;
+    delete metadata.publisher;
+    delete metadata.year;
+    delete metadata.rating;
   }
 
   const results = providerRuns
@@ -238,6 +300,9 @@ export async function processEnrichJob(
   }
 
   // 3. 封面候选下载（跳过已抓过的来源 URL，最多 3 个源）
+  if (book.cover_source === 'baike' && !coverLocked) {
+    await env.DB.prepare("DELETE FROM cover_candidates WHERE book_id = ? AND source = 'baike'").bind(book.id).run();
+  }
   const existingCovers = await listCoverCandidates(env.DB, book.id);
   const knownCoverUrls = new Set(
     existingCovers.map(candidate => candidate.source_url).filter((url): url is string => Boolean(url))
@@ -440,3 +505,4 @@ export async function processEnrichJob(
     status: 'ok'
   });
 }
+

@@ -37,6 +37,9 @@ const AdminBookEditPage = lazy(() =>
 const ReviewPage = lazy(() =>
   import('./pages/admin/ReviewPage').then(module => ({ default: module.ReviewPage }))
 );
+const DataIssuesPage = lazy(() =>
+  import('./pages/admin/DataIssuesPage').then(module => ({ default: module.DataIssuesPage }))
+);
 const TaxonomyPage = lazy(() =>
   import('./pages/admin/TaxonomyPage').then(module => ({ default: module.TaxonomyPage }))
 );
@@ -113,6 +116,7 @@ const router = createBrowserRouter([
       { path: 'books', element: <AdminBooksPage /> },
       { path: 'books/:id', element: <AdminBookEditPage /> },
       { path: 'review', element: <ReviewPage /> },
+      { path: 'data-issues', element: <DataIssuesPage /> },
       { path: 'taxonomy', element: <TaxonomyPage /> },
       { path: 'sources', element: <SourcesPage /> },
       { path: 'jobs', element: <JobsPage /> },

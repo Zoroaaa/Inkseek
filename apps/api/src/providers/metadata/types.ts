@@ -21,6 +21,8 @@ export interface MetadataResult {
 export interface MetadataQuery {
   title: string;
   author: string;
+  /** 正文识别出的主角名；没有作者时用于校验百科词条是否同一本书。 */
+  protagonist?: string;
 }
 
 function bigrams(value: string): Set<string> {

@@ -50,20 +50,41 @@ export function JobsPage() {
     onError: error => toast.error(error instanceof Error ? error.message : '重试失败')
   });
 
+  const recover = useMutation({
+    mutationFn: () => postJson<{ requeued: number; dead: number }>('/api/admin/jobs/recover-stale'),
+    onSuccess: async data => {
+      toast.success(`已回收僵死任务：重新入队 ${data.requeued} 条，标记放弃 ${data.dead} 条`);
+      await queryClient.invalidateQueries({ queryKey: ['admin'] });
+    },
+    onError: error => toast.error(error instanceof Error ? error.message : '回收失败')
+  });
+
   return (
     <div>
       <AdminPageHeader
         title="任务中心"
         description="解析、补全、索引与存储扫描都在队列中执行。失败任务可重试。"
         actions={
-          <select className="input input-sm w-32" value={status} onChange={event => { setStatus(event.target.value); setPage(1); }}>
-            <option value="">全部状态</option>
-            <option value="queued">排队中</option>
-            <option value="running">执行中</option>
-            <option value="success">成功</option>
-            <option value="failed">失败</option>
-            <option value="dead">已放弃</option>
-          </select>
+          <div className="flex items-center gap-2">
+            <button
+              type="button"
+              className="btn-ghost btn-sm"
+              onClick={() => recover.mutate()}
+              disabled={recover.isPending}
+              title="回收执行超过 20 分钟的僵死任务：未达上限的重新入队，已达上限的标记为已放弃"
+            >
+              <RefreshCw className={cn('h-3.5 w-3.5', recover.isPending && 'animate-spin')} />
+              回收僵死任务
+            </button>
+            <select className="input input-sm w-32" value={status} onChange={event => { setStatus(event.target.value); setPage(1); }}>
+              <option value="">全部状态</option>
+              <option value="queued">排队中</option>
+              <option value="running">执行中</option>
+              <option value="success">成功</option>
+              <option value="failed">失败</option>
+              <option value="dead">已放弃</option>
+            </select>
+          </div>
         }
       />
 

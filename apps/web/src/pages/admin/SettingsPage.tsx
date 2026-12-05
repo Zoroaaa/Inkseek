@@ -40,6 +40,7 @@ const DEFAULTS = {
   ai_classify_max_tokens: '3000',
   ai_filename_prompt: '',
   ai_classify_prompt: '',
+  ai_opening_chars: '5000',
   ai_tag_vocabulary:
     '豪门,孤儿,盗贼,特工,黑客,明星,特种兵,杀手,老师,学生,胖子,宠物,蜀山,魔王附体,LOL,废材流,护短,卡片,手游,法师,医生,感情,鉴宝,亡灵,职场,吸血鬼,龙,西游,鬼怪,阵法,魔兽,勇猛,玄学,群穿,丹药,练功流,召唤流,恶搞,爆笑,轻松,冷酷,腹黑,阳光,狡猾,机智,猥琐,嚣张,淡定,僵尸,丧尸,盗墓,随身流,软饭流,无敌文,异兽流,系统流,洪荒流,学院流,位面,铁血,励志,坚毅,变身,强者回归,赚钱,争霸流,种田文,宅男,无限流,技术流,凡人流,热血,重生,穿越',
   metadata_providers: 'baike,qidian',
@@ -135,6 +136,7 @@ export function SettingsPage() {
       ai_classify_max_tokens: String(data.ai_classify_max_tokens ?? '3000'),
       ai_filename_prompt: String(data.ai_filename_prompt || ''),
       ai_classify_prompt: String(data.ai_classify_prompt || ''),
+      ai_opening_chars: String(data.ai_opening_chars ?? '5000'),
       ai_tag_vocabulary: String(data.ai_tag_vocabulary || DEFAULTS.ai_tag_vocabulary),
       metadata_providers: String(data.metadata_providers || DEFAULTS.metadata_providers),
       metadata_browser_fallback: String(data.metadata_browser_fallback ?? 'true'),
@@ -181,6 +183,7 @@ export function SettingsPage() {
         ai_classify_max_tokens: Number(form.ai_classify_max_tokens),
         ai_filename_prompt: form.ai_filename_prompt,
         ai_classify_prompt: form.ai_classify_prompt,
+        ai_opening_chars: Number(form.ai_opening_chars),
         ai_tag_vocabulary: form.ai_tag_vocabulary,
         metadata_providers: form.metadata_providers,
         metadata_browser_fallback: form.metadata_browser_fallback === 'true',
@@ -456,7 +459,7 @@ export function SettingsPage() {
               </button>
             ) : null}
 
-            <div className="grid gap-3 sm:grid-cols-3">
+            <div className="grid gap-3 sm:grid-cols-4">
               <Field label="温度" hint="0-1.5，越低越稳定">
                 <Input
                   type="number"
@@ -485,6 +488,16 @@ export function SettingsPage() {
                   step={100}
                   value={form.ai_classify_max_tokens}
                   onChange={event => setForm({ ...form, ai_classify_max_tokens: event.target.value })}
+                />
+              </Field>
+              <Field label="开头识别字符数" hint="无作者时截取正文开头识别主角名，200-8000">
+                <Input
+                  type="number"
+                  min={200}
+                  max={8000}
+                  step={100}
+                  value={form.ai_opening_chars}
+                  onChange={event => setForm({ ...form, ai_opening_chars: event.target.value })}
                 />
               </Field>
             </div>

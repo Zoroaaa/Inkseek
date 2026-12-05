@@ -117,14 +117,18 @@ export async function markJobDead(db: D1Database, id: string, error: string): Pr
 
 /**
  * 回收执行超时的任务：达到最大尝试次数的转 dead，其余重新排队。
- * 返回需要重新投递到队列的任务，调用方负责 send。
+ * 返回需要重新投递到队列的任务与已放弃数量，调用方负责 send。
  */
-export async function recoverStaleJobs(db: D1Database, staleBefore: number): Promise<JobRow[]> {
+export async function recoverStaleJobs(
+  db: D1Database,
+  staleBefore: number
+): Promise<{ requeue: JobRow[]; dead: number }> {
   const stale = await db
     .prepare("SELECT * FROM jobs WHERE status = 'running' AND COALESCE(started_at, 0) < ?")
     .bind(staleBefore)
     .all<JobRow>();
   const requeue: JobRow[] = [];
+  let dead = 0;
   for (const job of stale.results) {
     const exhausted = job.attempts >= job.max_attempts;
     await db
@@ -133,9 +137,10 @@ export async function recoverStaleJobs(db: D1Database, staleBefore: number): Pro
       )
       .bind(exhausted ? 'dead' : 'queued', exhausted ? Date.now() : null, Date.now(), job.id)
       .run();
-    if (!exhausted) requeue.push(job);
+    if (exhausted) dead += 1;
+    else requeue.push(job);
   }
-  return requeue;
+  return { requeue, dead };
 }
 
 export async function jobHealth(db: D1Database, staleBefore: number): Promise<{

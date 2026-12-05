@@ -103,9 +103,10 @@ export async function fetchJson<T>(
   }
 }
 
-/** 提取正文首屏用于 AI 识别与简介兜底，避免把整本书塞进提示词。 */
+/** 提取正文首屏用于 AI 识别与简介兜底，避免把整本书塞进提示词。tailChars 为 0 时只取开头。 */
 export function sampleText(text: string, headChars = 8000, tailChars = 1500): string {
   const normalized = text.replace(/\r\n?/g, '\n').trim();
+  if (tailChars <= 0) return normalized.slice(0, headChars);
   if (normalized.length <= headChars + tailChars) return normalized;
   return `${normalized.slice(0, headChars)}\n……\n${normalized.slice(-tailChars)}`;
 }

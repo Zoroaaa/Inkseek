@@ -8,8 +8,7 @@ import { publicRoutes } from './routes/public';
 import { openRoutes } from './routes/open';
 import { mediaHandler } from './routes/media';
 import { opensearchHandler, robotsHandler, seoBookHandler, seoReadHandler, sitemapHandler } from './routes/site';
-import { handleQueue } from './jobs/consumer';
-import { runCleanup } from './jobs/consumer';
+import { handleQueue, recoverStale, runCleanup } from './jobs/consumer';
 import { runAutoEnrich } from './services/auto-enrich-service';
 
 const app = new Hono<AppEnv>();
@@ -46,11 +45,16 @@ export default {
     await handleQueue(batch as MessageBatch<JobMessage>, env);
   },
   scheduled: async (controller: ScheduledController, env: Env, ctx: ExecutionContext) => {
-    // 每 6 小时的 cron 做清理；每 15 分钟的 cron 负责定时补全调度
+    // 每 6 小时的 cron 做清理；每 15 分钟的 cron 负责回收僵死任务与定时补全调度
     if (controller.cron === '17 */6 * * *') {
       ctx.waitUntil(runCleanup(env));
       return;
     }
+    ctx.waitUntil(
+      recoverStale(env).catch(error => {
+        console.error('[inkseek] recover stale jobs failed', error instanceof Error ? error.message : error);
+      })
+    );
     ctx.waitUntil(
       runAutoEnrich(env).catch(error => {
         console.error('[inkseek] auto enrich failed', error instanceof Error ? error.message : error);

@@ -113,6 +113,7 @@ export const settingsSchema = z.object({
   ai_classify_max_tokens: z.number().int().min(500).max(16000).optional(),
   ai_filename_prompt: z.string().max(4000).optional(),
   ai_classify_prompt: z.string().max(4000).optional(),
+  ai_opening_chars: z.number().int().min(200).max(8000).optional(),
   ai_tag_vocabulary: z.string().max(5000).optional(),
   metadata_browser_fallback: z.boolean().optional(),
   metadata_browser_concurrency: z.number().int().min(1).max(10).optional(),

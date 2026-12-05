@@ -1,5 +1,5 @@
 import type { Env, JobMessage, JobType } from '../types';
-import { claimJob, jobHealth, markJobFailure, markJobSuccess, recoverStaleJobs, JOB_LEASE_MS } from '../repositories/jobs';
+import { claimJob, jobHealth, markJobDead, markJobFailure, markJobSuccess, recoverStaleJobs, JOB_LEASE_MS } from '../repositories/jobs';
 import { cleanupLoginAttempts, deleteExpiredSessions } from '../repositories/users';
 import { cleanupJobs } from '../repositories/jobs';
 import { getSettings } from '../repositories/settings';
@@ -29,6 +29,34 @@ async function notifyJobAlert(env: Env, health: { queued: number; running: numbe
   }
 }
 
+export interface RecoverStaleResult {
+  requeued: number;
+  dead: number;
+}
+
+/** 回收 Worker 崩溃后卡在 running 的任务：未达上限的重新入队，已达上限的转 dead。 */
+export async function recoverStale(
+  env: Env,
+  staleBefore = Date.now() - JOB_LEASE_MS * 2
+): Promise<RecoverStaleResult> {
+  const { requeue, dead } = await recoverStaleJobs(env.DB, staleBefore);
+  let requeued = 0;
+  let discarded = dead;
+  for (const job of requeue) {
+    try {
+      const payload = JSON.parse(job.payload) as Record<string, unknown>;
+      await env.JOBS.send({ jobId: job.id, type: job.type as JobType, ...payload } as JobMessage);
+      requeued += 1;
+    } catch (error) {
+      const message = error instanceof Error ? error.message : '未知错误';
+      console.warn('[inkseek] requeue stale job failed', job.id, message);
+      await markJobDead(env.DB, job.id, `重新入队失败：${message}`);
+      discarded += 1;
+    }
+  }
+  return { requeued, dead: discarded };
+}
+
 export async function runCleanup(env: Env): Promise<void> {
   const now = Date.now();
   await deleteExpiredSessions(env.DB);
@@ -43,18 +71,10 @@ export async function runCleanup(env: Env): Promise<void> {
 
   // 回收 Worker 崩溃后卡在 running 的任务，并把可重试的重新投递回队列
   const staleBefore = now - JOB_LEASE_MS * 2;
-  const requeue = await recoverStaleJobs(env.DB, staleBefore);
-  for (const job of requeue) {
-    try {
-      const payload = JSON.parse(job.payload) as Record<string, unknown>;
-      await env.JOBS.send({ jobId: job.id, type: job.type as JobType, ...payload } as JobMessage);
-    } catch (error) {
-      console.warn('[inkseek] requeue stale job failed', job.id, error instanceof Error ? error.message : error);
-    }
-  }
+  const recovered = await recoverStale(env, staleBefore);
 
   const health = await jobHealth(env.DB, staleBefore);
-  if (requeue.length || health.stale || health.dead) await notifyJobAlert(env, health);
+  if (recovered.requeued || health.stale || health.dead) await notifyJobAlert(env, health);
 }
 
 async function execute(env: Env, message: JobMessage): Promise<void> {

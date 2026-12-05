@@ -27,6 +27,7 @@ import {
   updateImportItem
 } from '../repositories/imports';
 import { getJob, jobHealth, listJobs, retryJob, JOB_LEASE_MS } from '../repositories/jobs';
+import { recoverStale } from '../jobs/consumer';
 import {
   createCategory,
   createTag,
@@ -72,6 +73,7 @@ import { buildStorageOverview } from '../services/storage-organize-service';
 import { testAiConnection } from '../providers/ai';
 import { exportBackup, restoreBackup } from '../services/backup-service';
 import { autoEnrichStatus, runAutoEnrich } from '../services/auto-enrich-service';
+import { scanDataIssues } from '../services/data-issue-service';
 import {
   createAuditRun,
   ignoreAuditFinding,
@@ -628,6 +630,19 @@ adminRoutes.get('/health', async c => {
   return ok(c, await jobHealth(c.env.DB, now - JOB_LEASE_MS * 2));
 });
 
+adminRoutes.get('/data-issues', async c => {
+  const page = parseIntParam(c.req.query('page'), 1, 1, 1_000_000);
+  const pageSize = parseIntParam(c.req.query('pageSize'), 20, 1, 100);
+  const rule = c.req.query('rule') || undefined;
+  try {
+    return ok(c, await scanDataIssues(c.env, { rule, page, pageSize }));
+  } catch (error) {
+    console.error('[inkseek] data issues scan failed', error);
+    const detail = error instanceof Error ? error.message : String(error);
+    throw new AppError('INTERNAL_ERROR', `问题数据扫描失败：${detail.slice(0, 300)}`);
+  }
+});
+
 adminRoutes.get('/jobs', async c => {
   const page = parseIntParam(c.req.query('page'), 1, 1, 1_000_000);
   const pageSize = parseIntParam(c.req.query('pageSize'), 20, 1, 100);
@@ -653,6 +668,11 @@ adminRoutes.get('/jobs', async c => {
     page,
     pageSize
   });
+});
+
+adminRoutes.post('/jobs/recover-stale', async c => {
+  const result = await recoverStale(c.env);
+  return ok(c, result);
 });
 
 adminRoutes.post('/jobs/:id/retry', async c => {
@@ -708,6 +728,7 @@ adminRoutes.put('/settings', async c => {
   if (input.ai_temperature !== undefined) patch.ai_temperature = String(input.ai_temperature);
   if (input.ai_filename_max_tokens !== undefined) patch.ai_filename_max_tokens = String(input.ai_filename_max_tokens);
   if (input.ai_classify_max_tokens !== undefined) patch.ai_classify_max_tokens = String(input.ai_classify_max_tokens);
+  if (input.ai_opening_chars !== undefined) patch.ai_opening_chars = String(input.ai_opening_chars);
   if (input.ai_tag_vocabulary !== undefined) patch.ai_tag_vocabulary = input.ai_tag_vocabulary;
   if (input.max_upload_txt_mb !== undefined) patch.max_upload_txt_mb = String(input.max_upload_txt_mb);
   if (input.max_upload_epub_mb !== undefined) patch.max_upload_epub_mb = String(input.max_upload_epub_mb);

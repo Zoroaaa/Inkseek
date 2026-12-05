@@ -1,6 +1,6 @@
 import type { Env } from '../../types';
 import { getSettings, settingBool, settingNumber } from '../../repositories/settings';
-import { absoluteUrl, decodeEntities, firstMatch, stripFootnotes } from '../../lib/text';
+import { stripFootnotes } from '../../lib/text';
 import { renderHtml, type RenderOptions } from '../render';
 import { throttleForUrl, withThrottle } from '../../lib/throttle';
 import { authorSimilarity, titleSimilarity, trimDescription, type MetadataQuery, type MetadataResult } from './types';
@@ -103,19 +103,6 @@ async function fetchPage(
   } catch {
     return null;
   }
-}
-
-function metaContent(html: string, property: string): string {
-  const escaped = property.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
-  const patterns = [
-    new RegExp(`<meta[^>]+(?:property|name)=["']${escaped}["'][^>]+content=["']([^"']*)["']`, 'i'),
-    new RegExp(`<meta[^>]+content=["']([^"']*)["'][^>]+(?:property|name)=["']${escaped}["']`, 'i')
-  ];
-  for (const pattern of patterns) {
-    const value = firstMatch(html, pattern);
-    if (value) return decodeEntities(value).trim();
-  }
-  return '';
 }
 
 function cardValue(page: BaikePageData, titles: string[]): string {
@@ -367,15 +354,25 @@ export async function searchBaike(env: Env, query: MetadataQuery): Promise<Metad
   if (!isBookLike(`${page.lemmaDesc} ${classifyLabels(page).join(' ')}`)) return null;
 
   const author = cardValue(page, ['作者', '原作', '原作者']);
-  const authorScore = !query.author
-    ? 0
-    : author
-      ? authorSimilarity(query.author, author)
-      : page.lemmaDesc.includes(query.author)
-        ? 0.8
-        : 0;
-  // 作者不符但标题完全一致时保留结果（可能是笔名/本名差异），降低置信度；标题不完全一致则拒绝。
-  if (query.author && authorScore < 0.5 && titleScore < 1) return null;
+  const abstract = abstractText(page);
+  const authorScore = query.author && author ? authorSimilarity(query.author, author) : 0;
+  const protagonist = (query.protagonist || '').trim();
+  // 主角名旁证：书名必须完全一致，且词条或摘要提到主角
+  const protagonistMatch =
+    Boolean(protagonist) && titleScore >= 1 && (page.lemmaDesc.includes(protagonist) || abstract.includes(protagonist));
+  if (query.author) {
+    if (author) {
+      // 百科给出作者时必须一致；仅书名相同不能证明是同一本书
+      if (authorScore < 0.5) throw new Error('author_mismatch');
+    } else {
+      // 百科没给作者时，必须书名完全一致且词条/摘要明确提到作者，或用主角名旁证
+      const mentioned = page.lemmaDesc.includes(query.author) || abstract.includes(query.author);
+      if (!(titleScore >= 1 && mentioned) && !protagonistMatch) throw new Error('author_unverified');
+    }
+  } else if (!protagonistMatch) {
+    // 既没有可信作者也没有主角旁证：无法确认词条归属，宁可不用百科也不写入可能错误的内容
+    throw new Error('author_unverified');
+  }
 
   const type = cardValue(page, ['作品类型', '类型', '类别', '题材', '文学体裁']);
   const statusRaw = cardValue(page, ['连载状态', '状态']);
@@ -387,22 +384,18 @@ export async function searchBaike(env: Env, query: MetadataQuery): Promise<Metad
   const rangeEnd = parseLastDate(firstRaw);
   const completedAt = explicitEnd || (rangeEnd && rangeEnd !== firstPublishedAt ? rangeEnd : null);
 
-  const abstract = abstractText(page);
   const description = trimDescription(abstract) || trimDescription(page.lemmaDesc) || '';
-  const cover = metaContent(final.html, 'og:image') || metaContent(final.html, 'image');
 
   const tags = buildTags(page, type, page.lemmaDesc);
 
-  const authorVerified = authorScore;
   const confidence = Math.min(
     0.96,
     Math.max(
       0.5,
       0.68 +
         titleScore * 0.15 +
-        (authorVerified >= 0.8 ? 0.1 : authorVerified >= 0.5 ? 0.05 : 0) +
-        (description.length >= 80 ? 0.03 : 0) -
-        (query.author && authorVerified < 0.5 ? 0.12 : 0)
+        (authorScore >= 0.8 ? 0.1 : authorScore >= 0.5 ? 0.05 : 0) +
+        (description.length >= 80 ? 0.03 : 0)
     )
   );
 
@@ -411,7 +404,8 @@ export async function searchBaike(env: Env, query: MetadataQuery): Promise<Metad
     title,
     author,
     description,
-    coverUrl: cover ? absoluteUrl(ORIGIN, cover).replace(/^http:\/\//, 'https://') : '',
+    // 移动版百科的 og:image 固定是站点 logo（bkssl.bdimg.com/cms/static/baike.png），不能当书籍封面
+    coverUrl: '',
     publisher: publisher || '百度百科',
     year: firstPublishedAt ? String(new Date(firstPublishedAt).getUTCFullYear()) : '',
     category: [type, serialLabel].filter(Boolean).join(' / '),

@@ -27,6 +27,11 @@ export interface AiEnrichResult {
   confidence: number;
 }
 
+export interface AiProtagonistResult {
+  protagonist: string;
+  confidence: number;
+}
+
 interface ChatResult {
   content: string;
   provider: string;
@@ -72,6 +77,9 @@ export const DEFAULT_FILENAME_PROMPT =
 
 export const DEFAULT_CLASSIFY_PROMPT =
   '你是中文小说编辑。只输出严格 JSON。简介必须基于给出的信息概括，不要编造具体情节、结局或人物关系。标签只能从给定列表中选择。';
+
+export const DEFAULT_OPENING_PROMPT =
+  '你是中文小说信息识别助手。只输出严格 JSON，不要输出解释。protagonist 取正文中最主要的主角姓名，无法确定留空。';
 
 function settingTemperature(settings: SettingsMap): number {
   const value = Number(settings.ai_temperature);
@@ -361,7 +369,7 @@ function resolveCategory(raw: string, categories: string[]): string {
 async function recordAiFailure(
   env: Env,
   bookId: string,
-  stage: 'ai_filename' | 'ai_classify',
+  stage: 'ai_filename' | 'ai_classify' | 'ai_opening',
   message: string
 ) {
   await recordEnrichment(env.DB, {
@@ -424,6 +432,50 @@ edition 只在文件名/正文明确出现版本标记时填写，统一为：�
     const message = error instanceof Error ? error.message : 'unknown';
     console.warn('[inkseek] ai filename failed', message);
     await recordAiFailure(env, input.bookId, 'ai_filename', message);
+    return null;
+  }
+}
+
+/**
+ * 文件名没有作者时，从正文开头识别主角名，用于百科词条校验。
+ * 作者仍由文件名识别负责，这里不重复识别。
+ */
+export async function identifyProtagonistWithAi(
+  env: Env,
+  input: { bookId: string; title: string; opening: string }
+): Promise<({ result: AiProtagonistResult } & ChatResult) | null> {
+  const settings = await getSettings(env.DB);
+  const systemPrompt = (settings.ai_opening_prompt || '').trim() || DEFAULT_OPENING_PROMPT;
+  const messages = [
+    { role: 'system', content: systemPrompt },
+    {
+      role: 'user',
+      content: `书名：${input.title}
+小说开头（约 ${input.opening.length} 字）：
+${input.opening.slice(0, 8000)}
+
+请输出 JSON：
+{"protagonist":"主角姓名或空字符串","confidence":0.0}
+要求：protagonist 取开头中最主要的主角姓名，无法确定就留空，不要猜测。`
+    }
+  ];
+
+  try {
+    const chat = await runChat(env, messages, 'filename', 300);
+    const raw = extractJson(chat.content) as Record<string, unknown> | null;
+    if (!raw) {
+      await recordAiFailure(env, input.bookId, 'ai_opening', 'AI 返回无法解析为 JSON');
+      return null;
+    }
+    const result: AiProtagonistResult = {
+      protagonist: typeof raw.protagonist === 'string' ? raw.protagonist.trim().slice(0, 40) : '',
+      confidence: clamp(raw.confidence, 0.5)
+    };
+    return { result, ...chat };
+  } catch (error) {
+    const message = error instanceof Error ? error.message : 'unknown';
+    console.warn('[inkseek] ai protagonist identify failed', message);
+    await recordAiFailure(env, input.bookId, 'ai_opening', message);
     return null;
   }
 }
