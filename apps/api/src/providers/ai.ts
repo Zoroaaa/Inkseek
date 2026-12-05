@@ -1,0 +1,492 @@
+import { parseWritingStyles } from '@inkseek/shared';
+import type { Env } from '../types';
+import { getSettings, type SettingsMap } from '../repositories/settings';
+import { recordEnrichment } from '../repositories/enrichment';
+import { decryptSecret } from '../lib/crypto';
+import { normalizeEdition } from '../lib/edition';
+import { normalizeStyles } from '../lib/style-mapper';
+
+export type AiTask = 'filename' | 'classify';
+
+export interface AiFilenameResult {
+  title: string;
+  author: string;
+  aliases: string[];
+  category: string;
+  tags: string[];
+  edition: string;
+  serialStatus: 'completed' | 'ongoing' | 'unknown';
+  confidence: number;
+}
+
+export interface AiEnrichResult {
+  category: string;
+  tags: string[];
+  synopsis: string;
+  serialStatus: 'completed' | 'ongoing' | 'unknown';
+  writingStyles: string[];
+  writingStyleConfidence: number;
+  confidence: number;
+}
+
+interface ChatResult {
+  content: string;
+  provider: string;
+  model: string;
+  tokensIn: number;
+  tokensOut: number;
+}
+
+interface ExternalChatPayload {
+  choices?: Array<{
+    message?: {
+      content?: unknown;
+      reasoning_content?: unknown;
+      reasoning?: unknown;
+    };
+    text?: string;
+    finish_reason?: string;
+  }>;
+  usage?: { prompt_tokens?: number; completion_tokens?: number };
+}
+
+interface TaskConfig {
+  provider: 'workers' | 'external' | 'hybrid';
+  workersModel: string;
+  externalModel: string;
+}
+
+export interface AiTestResult {
+  ok: boolean;
+  provider: string;
+  model: string;
+  latencyMs: number;
+  sample?: string;
+  error?: string;
+}
+
+const DEFAULT_MODEL = '@cf/qwen/qwen3.8-27b';
+const DEFAULT_EXTERNAL_BASE = 'https://api.deepseek.com';
+const DEFAULT_EXTERNAL_MODEL = 'deepseek-chat';
+
+export const DEFAULT_FILENAME_PROMPT =
+  '你是中文小说元数据整理助手。只输出严格 JSON，不要输出解释。无法判断的作者留空，不要编造。分类只能从给定列表中选择。';
+
+export const DEFAULT_CLASSIFY_PROMPT =
+  '你是中文小说编辑。只输出严格 JSON。简介必须基于给出的信息概括，不要编造具体情节、结局或人物关系。文风只能从给定列表中选择。';
+
+function settingTemperature(settings: SettingsMap): number {
+  const value = Number(settings.ai_temperature);
+  if (!Number.isFinite(value)) return 0.2;
+  return Math.min(1.5, Math.max(0, value));
+}
+
+function settingTokens(settings: SettingsMap, key: string, fallback: number, min: number, max: number): number {
+  const value = Number(settings[key]);
+  if (!Number.isFinite(value) || value <= 0) return fallback;
+  return Math.min(max, Math.max(min, Math.round(value)));
+}
+
+function extractJson(text: string): unknown {
+  const cleaned = text
+    .replace(/```json/gi, '')
+    .replace(/```/g, '')
+    .trim();
+  const start = cleaned.indexOf('{');
+  const end = cleaned.lastIndexOf('}');
+  if (start < 0 || end <= start) return null;
+  try {
+    return JSON.parse(cleaned.slice(start, end + 1));
+  } catch {
+    return null;
+  }
+}
+
+function toStringArray(value: unknown, limit = 8): string[] {
+  if (!Array.isArray(value)) return [];
+  return [...new Set(value.filter(item => typeof item === 'string').map(item => item.trim()).filter(Boolean))].slice(
+    0,
+    limit
+  );
+}
+
+function clamp(value: unknown, fallback: number): number {
+  const number = typeof value === 'number' ? value : Number(value);
+  if (!Number.isFinite(number)) return fallback;
+  return Math.min(1, Math.max(0, number));
+}
+
+/** 提取文本内容；兼容 OpenAI Chat Completions、推理模型 reasoning_content 与 content 数组。 */
+function readExternalContent(payload: ExternalChatPayload): string {
+  const choice = payload.choices?.[0];
+  const message = choice?.message;
+  let content = '';
+  if (typeof message?.content === 'string') {
+    content = message.content;
+  } else if (Array.isArray(message?.content)) {
+    content = message.content
+      .map(part => {
+        if (typeof part === 'string') return part;
+        if (part && typeof part === 'object' && typeof (part as { text?: unknown }).text === 'string') {
+          return (part as { text: string }).text;
+        }
+        return '';
+      })
+      .join('');
+  }
+  if (!content.trim() && typeof message?.reasoning_content === 'string') content = message.reasoning_content;
+  if (!content.trim() && typeof message?.reasoning === 'string') content = message.reasoning;
+  if (!content.trim() && typeof choice?.text === 'string') content = choice.text;
+  return content;
+}
+
+export function extractExternalContent(payload: ExternalChatPayload): string {
+  const content = readExternalContent(payload);
+  if (!content.trim()) {
+    const choice = payload.choices?.[0];
+    const keys = choice?.message ? Object.keys(choice.message).join(',') : 'none';
+    throw new Error(
+      `外部 AI 返回为空（finish_reason=${choice?.finish_reason || 'unknown'}, message_keys=${keys}）`
+    );
+  }
+  return content;
+}
+
+function resolveTaskConfig(settings: Record<string, string>, task: AiTask): TaskConfig {
+  const taskProvider = settings[`ai_${task}_provider`] || '';
+  const globalProvider = settings.ai_provider || 'hybrid';
+  const provider = (taskProvider || globalProvider) as TaskConfig['provider'];
+  const overrideModel = settings[`ai_${task}_model`] || '';
+  return {
+    provider: ['workers', 'external', 'hybrid'].includes(provider) ? provider : 'hybrid',
+    workersModel: overrideModel || settings.ai_model || DEFAULT_MODEL,
+    externalModel: overrideModel || settings.ai_external_model || DEFAULT_EXTERNAL_MODEL
+  };
+}
+
+async function externalCredentials(env: Env): Promise<{
+  apiKey: string;
+  baseUrl: string;
+  defaultModel: string;
+}> {
+  const settings = await getSettings(env.DB);
+  let apiKey = settings.ai_external_api_key || '';
+  if (apiKey.startsWith('enc:')) {
+    if (!env.CREDENTIALS_KEY) throw new Error('未配置 CREDENTIALS_KEY，无法解密 AI Key');
+    apiKey = await decryptSecret(apiKey.slice(4), env.CREDENTIALS_KEY);
+  }
+  if (!apiKey) apiKey = env.NVIDIA_API_KEY || env.DEEPSEEK_API_KEY || '';
+  return {
+    apiKey,
+    baseUrl: (settings.ai_external_base_url || DEFAULT_EXTERNAL_BASE).replace(/\/+$/, ''),
+    defaultModel: settings.ai_external_model || DEFAULT_EXTERNAL_MODEL
+  };
+}
+
+async function runWorkersAi(
+  env: Env,
+  model: string,
+  messages: Array<{ role: string; content: string }>,
+  maxTokens: number,
+  temperature: number
+): Promise<ChatResult> {
+  const response = (await env.AI.run(model as never, {
+    messages,
+    max_tokens: maxTokens,
+    temperature
+  } as never)) as unknown;
+
+  let content = '';
+  let tokensIn = 0;
+  let tokensOut = 0;
+  if (typeof response === 'string') {
+    content = response;
+  } else if (response && typeof response === 'object') {
+    const record = response as Record<string, unknown>;
+    if (typeof record.response === 'string') content = record.response;
+    else if (Array.isArray(record.choices)) {
+      const choice = record.choices[0] as { message?: { content?: string } } | undefined;
+      content = choice?.message?.content || '';
+    }
+    const usage = record.usage as { prompt_tokens?: number; completion_tokens?: number } | undefined;
+    tokensIn = usage?.prompt_tokens || 0;
+    tokensOut = usage?.completion_tokens || 0;
+  }
+  if (!content.trim()) throw new Error('Workers AI 返回为空');
+  return { content, provider: 'workers-ai', model, tokensIn, tokensOut };
+}
+
+async function runExternalAi(
+  env: Env,
+  messages: Array<{ role: string; content: string }>,
+  maxTokens: number,
+  options: { model?: string; baseUrl?: string; apiKey?: string; temperature?: number } = {}
+): Promise<ChatResult> {
+  const credentials = await externalCredentials(env);
+  const apiKey = options.apiKey || credentials.apiKey;
+  if (!apiKey) throw new Error('未配置外部 AI API Key');
+  const baseUrl = (options.baseUrl || credentials.baseUrl).replace(/\/+$/, '');
+  const model = options.model || credentials.defaultModel;
+  const temperature = options.temperature ?? 0.2;
+
+  const call = async (url: string, tokens: number) => {
+    const response = await fetch(url, {
+      method: 'POST',
+      headers: { Authorization: `Bearer ${apiKey}`, 'Content-Type': 'application/json' },
+      body: JSON.stringify({ model, messages, temperature, max_tokens: tokens, stream: false }),
+      signal: AbortSignal.timeout(45_000)
+    });
+    if (!response.ok) {
+      const body = await response.text().catch(() => '');
+      throw new Error(`外部 AI HTTP ${response.status}: ${body.slice(0, 200)}`);
+    }
+    return (await response.json()) as ExternalChatPayload;
+  };
+
+  let payload: ExternalChatPayload;
+  let url = `${baseUrl}/chat/completions`;
+  try {
+    payload = await call(url, maxTokens);
+  } catch (error) {
+    // 允许用户只填域名（不带 /v1）；401/403 等鉴权错误不重试，直接抛出
+    if (error instanceof Error && /HTTP 404/.test(error.message)) {
+      url = `${baseUrl}/v1/chat/completions`;
+      payload = await call(url, maxTokens);
+    } else {
+      throw error;
+    }
+  }
+
+  // 推理模型可能把 token 全耗在 reasoning 上导致 content 为空，扩容重试一次
+  if (!readExternalContent(payload).trim() && payload.choices?.[0]?.finish_reason === 'length' && maxTokens < 8192) {
+    payload = await call(url, Math.min(8192, maxTokens * 4));
+  }
+
+  const content = extractExternalContent(payload);
+  return {
+    content,
+    provider: 'external',
+    model,
+    tokensIn: payload.usage?.prompt_tokens || 0,
+    tokensOut: payload.usage?.completion_tokens || 0
+  };
+}
+
+async function runChat(
+  env: Env,
+  messages: Array<{ role: string; content: string }>,
+  task: AiTask,
+  maxTokens = 900
+): Promise<ChatResult> {
+  const settings = await getSettings(env.DB);
+  const config = resolveTaskConfig(settings, task);
+  const temperature = settingTemperature(settings);
+  const externalConfigured = Boolean(settings.ai_external_api_key || env.NVIDIA_API_KEY || env.DEEPSEEK_API_KEY);
+
+  const preferExternal =
+    config.provider === 'external' ||
+    (config.provider === 'hybrid' && task === 'classify' && externalConfigured);
+
+  if (preferExternal) {
+    try {
+      return await runExternalAi(env, messages, maxTokens, { model: config.externalModel, temperature });
+    } catch (error) {
+      console.warn('[inkseek] external AI failed, fallback to workers-ai', error instanceof Error ? error.message : error);
+    }
+  }
+
+  try {
+    return await runWorkersAi(env, config.workersModel, messages, maxTokens, temperature);
+  } catch (error) {
+    if (externalConfigured) {
+      console.warn('[inkseek] workers-ai failed, fallback to external', error instanceof Error ? error.message : error);
+      return runExternalAi(env, messages, maxTokens, { model: config.externalModel, temperature });
+    }
+    throw error;
+  }
+}
+
+/** 测试某个环节实际会使用的模型；也可指定 provider/model 只测外部 API。 */
+export async function testAiConnection(
+  env: Env,
+  options: { task?: AiTask; provider?: 'workers' | 'external'; model?: string; baseUrl?: string; apiKey?: string } = {}
+): Promise<AiTestResult> {
+  const settings = await getSettings(env.DB);
+  const task = options.task || 'classify';
+  const config = resolveTaskConfig(settings, task);
+  const provider =
+    options.provider ||
+    (config.provider === 'external' || (config.provider === 'hybrid' && task === 'classify')
+      ? 'external'
+      : 'workers');
+  const model = options.model || (provider === 'external' ? config.externalModel : config.workersModel);
+  const messages = [{ role: 'user', content: '请只回复两个字母：OK' }];
+  const started = Date.now();
+  try {
+    const chat =
+      provider === 'external'
+        ? await runExternalAi(env, messages, 1024, {
+            model,
+            ...(options.baseUrl ? { baseUrl: options.baseUrl } : {}),
+            ...(options.apiKey ? { apiKey: options.apiKey } : {}),
+            temperature: settingTemperature(settings)
+          })
+        : await runWorkersAi(env, model, messages, 80, settingTemperature(settings));
+    return {
+      ok: true,
+      provider: chat.provider,
+      model: chat.model,
+      latencyMs: Date.now() - started,
+      sample: chat.content.slice(0, 80)
+    };
+  } catch (error) {
+    return {
+      ok: false,
+      provider,
+      model,
+      latencyMs: Date.now() - started,
+      error: error instanceof Error ? error.message.slice(0, 500) : 'unknown'
+    };
+  }
+}
+
+/** AI 返回的分类名可能是「科幻小说」这类变体，先精确匹配再包含匹配。 */
+function resolveCategory(raw: string, categories: string[]): string {
+  const value = raw.trim();
+  if (!value) return '其他';
+  if (categories.includes(value)) return value;
+  const partial = categories.find(name => name !== '其他' && (value.includes(name) || name.includes(value)));
+  return partial || '其他';
+}
+
+async function recordAiFailure(
+  env: Env,
+  bookId: string,
+  stage: 'ai_filename' | 'ai_classify',
+  message: string
+) {
+  await recordEnrichment(env.DB, {
+    bookId,
+    stage,
+    status: 'error',
+    error: message.slice(0, 500)
+  }).catch(() => undefined);
+}
+
+export async function parseFilenameWithAi(
+  env: Env,
+  input: { bookId: string; filename: string; sample: string; categories: string[] }
+): Promise<({ result: AiFilenameResult } & ChatResult) | null> {
+  const settings = await getSettings(env.DB);
+  const systemPrompt = (settings.ai_filename_prompt || '').trim() || DEFAULT_FILENAME_PROMPT;
+  const maxTokens = settingTokens(settings, 'ai_filename_max_tokens', 1200, 200, 8000);
+  const messages = [
+    {
+      role: 'system',
+      content: systemPrompt
+    },
+    {
+      role: 'user',
+      content: `文件名：${input.filename}
+可选分类：${input.categories.join('、')}
+正文片段（可能含书名/作者/简介）：
+${input.sample.slice(0, 2400)}
+
+请输出 JSON：
+{"title":"书名","author":"作者或空字符串","aliases":["别名"],"category":"分类","tags":["标签"],"edition":"版本说明或空字符串","serialStatus":"completed|ongoing|unknown","confidence":0.0}
+要求：title 必填；confidence 表示你对书名与作者判断的综合置信度。
+edition 只在文件名/正文明确出现版本标记时填写，统一为：精校版、未删减版、修订版、典藏版、插图版、彩图版、完整版；没有则空字符串，不要猜测。`
+    }
+  ];
+
+  try {
+    const chat = await runChat(env, messages, 'filename', maxTokens);
+    const raw = extractJson(chat.content) as Record<string, unknown> | null;
+    if (!raw || typeof raw.title !== 'string' || !raw.title.trim()) {
+      await recordAiFailure(env, input.bookId, 'ai_filename', 'AI 返回无法解析为 JSON 或缺少 title');
+      return null;
+    }
+    const category = typeof raw.category === 'string' ? raw.category : '';
+    const result: AiFilenameResult = {
+      title: raw.title.trim().slice(0, 120),
+      author: typeof raw.author === 'string' ? raw.author.trim().slice(0, 80) : '',
+      aliases: toStringArray(raw.aliases, 5),
+      category: resolveCategory(category, input.categories),
+      tags: toStringArray(raw.tags, 6),
+      edition: normalizeEdition(typeof raw.edition === 'string' ? raw.edition : ''),
+      serialStatus:
+        raw.serialStatus === 'completed' || raw.serialStatus === 'ongoing' ? raw.serialStatus : 'unknown',
+      confidence: clamp(raw.confidence, 0.6)
+    };
+    return { result, ...chat };
+  } catch (error) {
+    const message = error instanceof Error ? error.message : 'unknown';
+    console.warn('[inkseek] ai filename failed', message);
+    await recordAiFailure(env, input.bookId, 'ai_filename', message);
+    return null;
+  }
+}
+
+export async function classifyBookWithAi(
+  env: Env,
+  input: {
+    bookId: string;
+    title: string;
+    author: string;
+    description: string;
+    sample: string;
+    categories: string[];
+  }
+): Promise<({ result: AiEnrichResult } & ChatResult) | null> {
+  const settings = await getSettings(env.DB);
+  const systemPrompt = (settings.ai_classify_prompt || '').trim() || DEFAULT_CLASSIFY_PROMPT;
+  const maxTokens = settingTokens(settings, 'ai_classify_max_tokens', 3000, 500, 16000);
+  const allowedStyles = parseWritingStyles(settings.writing_styles);
+  const messages = [
+    {
+      role: 'system',
+      content: systemPrompt
+    },
+    {
+      role: 'user',
+      content: `书名：${input.title}
+作者：${input.author || '未知'}
+现有简介：${input.description.slice(0, 800) || '无'}
+可选分类：${input.categories.join('、')}
+可选文风：${allowedStyles.join('、')}
+正文片段：
+${input.sample.slice(0, 2000)}
+
+请输出 JSON：
+{"category":"分类","tags":["3-6个题材/风格标签"],"synopsis":"150-300字简介","serialStatus":"completed|ongoing|unknown","writingStyles":["1-2个文风"],"writingStyleConfidence":0.0,"confidence":0.0}
+文风要求：只能从可选文风里选 1-2 个，必须有文本或标签依据；不确定就返回空数组，不要为了填满而猜测。`
+    }
+  ];
+
+  try {
+    const chat = await runChat(env, messages, 'classify', maxTokens);
+    const raw = extractJson(chat.content) as Record<string, unknown> | null;
+    if (!raw) {
+      await recordAiFailure(env, input.bookId, 'ai_classify', 'AI 返回无法解析为 JSON');
+      return null;
+    }
+    const category = typeof raw.category === 'string' ? raw.category : '';
+    const rawStyles = toStringArray(raw.writingStyles, 4);
+    const result: AiEnrichResult = {
+      category: resolveCategory(category, input.categories),
+      tags: toStringArray(raw.tags, 6),
+      synopsis: typeof raw.synopsis === 'string' ? raw.synopsis.trim().slice(0, 600) : '',
+      serialStatus:
+        raw.serialStatus === 'completed' || raw.serialStatus === 'ongoing' ? raw.serialStatus : 'unknown',
+      writingStyles: normalizeStyles(rawStyles, allowedStyles),
+      writingStyleConfidence: clamp(raw.writingStyleConfidence, 0.5),
+      confidence: clamp(raw.confidence, 0.5)
+    };
+    return { result, ...chat };
+  } catch (error) {
+    const message = error instanceof Error ? error.message : 'unknown';
+    console.warn('[inkseek] ai enrich failed', message);
+    await recordAiFailure(env, input.bookId, 'ai_classify', message);
+    return null;
+  }
+}

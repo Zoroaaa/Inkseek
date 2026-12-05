@@ -1,0 +1,6 @@
+SETUP_TOKEN=change-me-setup-token
+CREDENTIALS_KEY=change-me-32-byte-credentials-key
+# 可选：外部 OpenAI 兼容 AI（也可稍后在后台设置里填写）
+DEEPSEEK_API_KEY=
+# 可选：NVIDIA NIM API Key（nvapi-...）
+NVIDIA_API_KEY=

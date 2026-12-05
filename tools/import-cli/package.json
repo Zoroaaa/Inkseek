@@ -1,0 +1,12 @@
+{
+  "name": "@inkseek/import-cli",
+  "version": "0.1.0",
+  "private": true,
+  "type": "module",
+  "bin": {
+    "inkseek-import": "./index.mjs"
+  },
+  "scripts": {
+    "start": "node index.mjs"
+  }
+}

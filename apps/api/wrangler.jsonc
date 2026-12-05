@@ -1,0 +1,86 @@
+{
+  "$schema": "node_modules/wrangler/config-schema.json",
+  "name": "inkseek",
+  "main": "src/index.ts",
+  "compatibility_date": "2026-12-01",
+  "assets": {
+    "directory": "../web/dist",
+    "binding": "ASSETS",
+    "not_found_handling": "single-page-application",
+    "run_worker_first": [
+      "/api",
+      "/api/*",
+      "/media/*",
+      "/book/*",
+      "/read/*",
+      "/sitemap.xml",
+      "/robots.txt",
+      "/opensearch.xml"
+    ]
+  },
+  "routes": [
+    {
+      "pattern": "inkseek.wort.uk",
+      "custom_domain": true
+    }
+  ],
+  "observability": {
+    "enabled": true
+  },
+  "limits": {
+    "cpu_ms": 30000
+  },
+  "d1_databases": [
+    {
+      "binding": "DB",
+      "database_name": "inkseek-db",
+      // 替换为 `wrangler d1 create inkseek-db` 返回的 database_id
+      "database_id": "4925babe-8dfc-40f9-b5db-879558c3f113",
+      "migrations_dir": "migrations"
+    }
+  ],
+  "r2_buckets": [
+    {
+      "binding": "MEDIA_PRIVATE",
+      "bucket_name": "inkseek-private"
+    },
+    {
+      "binding": "MEDIA_PUBLIC",
+      "bucket_name": "inkseek-public"
+    }
+  ],
+  "queues": {
+    "producers": [
+      {
+        "binding": "JOBS",
+        "queue": "inkseek-jobs"
+      }
+    ],
+    "consumers": [
+      {
+        "queue": "inkseek-jobs",
+        "max_batch_size": 5,
+        "max_batch_timeout": 5,
+        "max_retries": 3,
+        "max_concurrency": 3,
+        "dead_letter_queue": "inkseek-jobs-dlq"
+      }
+    ]
+  },
+  "ai": {
+    "binding": "AI"
+  },
+  "browser": {
+    "binding": "BROWSER"
+  },
+  "triggers": {
+    "crons": ["17 */6 * * *"]
+  },
+  "vars": {
+    "SITE_URL": "https://inkseek.wort.uk",
+    "SITE_NAME": "墨寻 Inkseek",
+    "ENVIRONMENT": "production",
+    "PRIVATE_BUCKET_NAME": "inkseek-private",
+    "PUBLIC_BUCKET_NAME": "inkseek-public"
+  }
+}

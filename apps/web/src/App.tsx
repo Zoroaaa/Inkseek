@@ -1,0 +1,122 @@
+import { lazy, Suspense, type ReactNode } from 'react';
+import { createBrowserRouter, Navigate, RouterProvider } from 'react-router-dom';
+import { LoadingBlock } from './components/ui/State';
+import { PublicLayout } from './components/layout/PublicLayout';
+import { AdminLayout } from './components/layout/AdminLayout';
+import { useAuthStatus } from './hooks/useAuth';
+import { HomePage } from './pages/HomePage';
+import { SearchPage } from './pages/SearchPage';
+import { BookPage } from './pages/BookPage';
+import { ReaderPage } from './pages/ReaderPage';
+import { CategoryPage } from './pages/CategoryPage';
+import { TagPage } from './pages/TagPage';
+import { AuthorPage } from './pages/AuthorPage';
+import { RankPage } from './pages/RankPage';
+import { AboutPage } from './pages/AboutPage';
+import { NotFoundPage } from './pages/NotFoundPage';
+
+const AdminLoginPage = lazy(() =>
+  import('./pages/admin/AdminLoginPage').then(module => ({ default: module.AdminLoginPage }))
+);
+const AdminSetupPage = lazy(() =>
+  import('./pages/admin/AdminSetupPage').then(module => ({ default: module.AdminSetupPage }))
+);
+const DashboardPage = lazy(() =>
+  import('./pages/admin/DashboardPage').then(module => ({ default: module.DashboardPage }))
+);
+const ImportsPage = lazy(() =>
+  import('./pages/admin/ImportsPage').then(module => ({ default: module.ImportsPage }))
+);
+const AdminBooksPage = lazy(() =>
+  import('./pages/admin/AdminBooksPage').then(module => ({ default: module.AdminBooksPage }))
+);
+const AdminBookEditPage = lazy(() =>
+  import('./pages/admin/AdminBookEditPage').then(module => ({ default: module.AdminBookEditPage }))
+);
+const ReviewPage = lazy(() =>
+  import('./pages/admin/ReviewPage').then(module => ({ default: module.ReviewPage }))
+);
+const TaxonomyPage = lazy(() =>
+  import('./pages/admin/TaxonomyPage').then(module => ({ default: module.TaxonomyPage }))
+);
+const SourcesPage = lazy(() =>
+  import('./pages/admin/SourcesPage').then(module => ({ default: module.SourcesPage }))
+);
+const JobsPage = lazy(() => import('./pages/admin/JobsPage').then(module => ({ default: module.JobsPage })));
+const SettingsPage = lazy(() =>
+  import('./pages/admin/SettingsPage').then(module => ({ default: module.SettingsPage }))
+);
+const AuditPage = lazy(() => import('./pages/admin/AuditPage').then(module => ({ default: module.AuditPage })));
+
+function Standalone({ children }: { children: ReactNode }) {
+  return (
+    <Suspense
+      fallback={
+        <div className="grid min-h-screen place-items-center">
+          <LoadingBlock label="正在加载后台" />
+        </div>
+      }
+    >
+      {children}
+    </Suspense>
+  );
+}
+
+function AdminGuard({ children }: { children: ReactNode }) {
+  const auth = useAuthStatus();
+  if (auth.isLoading) {
+    return (
+      <div className="flex min-h-screen items-center justify-center bg-[#f4efe3]">
+        <LoadingBlock label="正在验证登录状态" />
+      </div>
+    );
+  }
+  if (auth.data?.setupRequired) return <Navigate to="/admin/setup" replace />;
+  if (!auth.data?.authenticated) return <Navigate to="/admin/login" replace />;
+  return <>{children}</>;
+}
+
+const router = createBrowserRouter([
+  {
+    path: '/',
+    element: <PublicLayout />,
+    children: [
+      { index: true, element: <HomePage /> },
+      { path: 'search', element: <SearchPage /> },
+      { path: 'book/:id', element: <BookPage /> },
+      { path: 'read/:id/:chapter', element: <ReaderPage /> },
+      { path: 'category/:slug', element: <CategoryPage /> },
+      { path: 'tag/:slug', element: <TagPage /> },
+      { path: 'author/:id', element: <AuthorPage /> },
+      { path: 'rank', element: <RankPage /> },
+      { path: 'about', element: <AboutPage /> },
+      { path: '*', element: <NotFoundPage /> }
+    ]
+  },
+  { path: '/admin/login', element: <Standalone><AdminLoginPage /></Standalone> },
+  { path: '/admin/setup', element: <Standalone><AdminSetupPage /></Standalone> },
+  {
+    path: '/admin',
+    element: (
+      <AdminGuard>
+        <AdminLayout />
+      </AdminGuard>
+    ),
+    children: [
+      { index: true, element: <DashboardPage /> },
+      { path: 'import', element: <ImportsPage /> },
+      { path: 'books', element: <AdminBooksPage /> },
+      { path: 'books/:id', element: <AdminBookEditPage /> },
+      { path: 'review', element: <ReviewPage /> },
+      { path: 'taxonomy', element: <TaxonomyPage /> },
+      { path: 'sources', element: <SourcesPage /> },
+      { path: 'jobs', element: <JobsPage /> },
+      { path: 'settings', element: <SettingsPage /> },
+      { path: 'audit', element: <AuditPage /> }
+    ]
+  }
+]);
+
+export function App() {
+  return <RouterProvider router={router} />;
+}
