@@ -1,12 +1,26 @@
-import { useEffect, useState } from 'react';
+import { useEffect, useState, type ReactNode } from 'react';
 import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query';
-import { PlugZap, Save } from 'lucide-react';
+import {
+  DatabaseBackup,
+  Globe2,
+  PlugZap,
+  Save,
+  Search,
+  Sparkles,
+  TimerReset
+} from 'lucide-react';
+import {
+  DEFAULT_CLASSIFY_PROMPT,
+  DEFAULT_FILENAME_PROMPT,
+  DEFAULT_OPENING_PROMPT
+} from '@inkseek/shared';
 import { api, postJson, putJson } from '../../lib/api';
 import { AdminPageHeader, AdminPanel } from '../../components/admin/AdminPage';
 import { Button } from '../../components/ui/Button';
 import { Field, Input, Select, Textarea } from '../../components/ui/Input';
 import { ErrorState, LoadingBlock } from '../../components/ui/State';
 import { toast } from '../../stores/toast';
+import { cn } from '../../lib/cn';
 
 interface SettingsMap {
   [key: string]: string | boolean | undefined;
@@ -27,6 +41,15 @@ const DEFAULTS = {
   site_description: '在字里行间，寻一本好书。',
   announcement: '',
   media_base_url: '',
+  download_enabled: 'false',
+  organize_by_category: 'true',
+  auto_publish_threshold: '0.85',
+  max_upload_txt_mb: '30',
+  max_upload_epub_mb: '50',
+  max_upload_other_mb: '100',
+  import_upload_concurrency: '4',
+  txt_stream_threshold_mb: '20',
+  txt_stream_chunk_mb: '15',
   ai_provider: 'hybrid',
   ai_model: '@cf/qwen/qwen3.8-27b',
   ai_external_base_url: 'https://api.deepseek.com',
@@ -38,8 +61,9 @@ const DEFAULTS = {
   ai_temperature: '0.2',
   ai_filename_max_tokens: '1200',
   ai_classify_max_tokens: '3000',
-  ai_filename_prompt: '',
-  ai_classify_prompt: '',
+  ai_filename_prompt: DEFAULT_FILENAME_PROMPT,
+  ai_classify_prompt: DEFAULT_CLASSIFY_PROMPT,
+  ai_opening_prompt: DEFAULT_OPENING_PROMPT,
   ai_opening_chars: '5000',
   ai_tag_vocabulary:
     '豪门,孤儿,盗贼,特工,黑客,明星,特种兵,杀手,老师,学生,胖子,宠物,蜀山,魔王附体,LOL,废材流,护短,卡片,手游,法师,医生,感情,鉴宝,亡灵,职场,吸血鬼,龙,西游,鬼怪,阵法,魔兽,勇猛,玄学,群穿,丹药,练功流,召唤流,恶搞,爆笑,轻松,冷酷,腹黑,阳光,狡猾,机智,猥琐,嚣张,淡定,僵尸,丧尸,盗墓,随身流,软饭流,无敌文,异兽流,系统流,洪荒流,学院流,位面,铁血,励志,坚毅,变身,强者回归,赚钱,争霸流,种田文,宅男,无限流,技术流,凡人流,热血,重生,穿越',
@@ -47,12 +71,6 @@ const DEFAULTS = {
   metadata_browser_fallback: 'true',
   metadata_browser_concurrency: '8',
   metadata_browser_wait_ms: '1000',
-  max_upload_txt_mb: '30',
-  max_upload_epub_mb: '50',
-  max_upload_other_mb: '100',
-  import_upload_concurrency: '4',
-  txt_stream_threshold_mb: '20',
-  txt_stream_chunk_mb: '15',
   auto_enrich_enabled: 'false',
   auto_enrich_interval_minutes: '30',
   auto_enrich_batch_size: '50',
@@ -64,19 +82,83 @@ const DEFAULTS = {
   open_api_key: '',
   open_api_rate_limit: '120',
   alert_webhook_url: '',
-  cors_origins: 'https://atlas.wort.uk',
-  auto_publish_threshold: '0.85',
-  organize_by_category: 'true'
+  cors_origins: 'https://atlas.wort.uk'
 };
+
+type SettingsForm = typeof DEFAULTS;
+
+type TabId = 'site' | 'ai' | 'automation' | 'interfaces' | 'maintenance';
+
+const TABS: Array<{ id: TabId; label: string; icon: typeof Globe2 }> = [
+  { id: 'site', label: '站点', icon: Globe2 },
+  { id: 'ai', label: 'AI 与抓取', icon: Sparkles },
+  { id: 'automation', label: '自动化', icon: TimerReset },
+  { id: 'interfaces', label: '搜索与接口', icon: Search },
+  { id: 'maintenance', label: '备份与通知', icon: DatabaseBackup }
+];
+
+function PromptField({
+  label,
+  hint,
+  value,
+  defaultValue,
+  onChange
+}: {
+  label: string;
+  hint: string;
+  value: string;
+  defaultValue: string;
+  onChange: (value: string) => void;
+}) {
+  return (
+    <div>
+      <div className="mb-1.5 flex items-center justify-between gap-2">
+        <span className="label mb-0">{label}</span>
+        <button
+          type="button"
+          className="text-[10px] text-ink-300 transition hover:text-vermilion hover:underline"
+          onClick={() => onChange(defaultValue)}
+        >
+          恢复默认
+        </button>
+      </div>
+      <Textarea rows={4} value={value} onChange={event => onChange(event.target.value)} />
+      <p className="mt-1 text-[11px] text-ink-300">{hint}</p>
+    </div>
+  );
+}
+
+function SwitchRow({
+  label,
+  hint,
+  checked,
+  onChange
+}: {
+  label: string;
+  hint: ReactNode;
+  checked: boolean;
+  onChange: (checked: boolean) => void;
+}) {
+  return (
+    <label className="flex items-center justify-between gap-4 rounded-xl border border-ink-900/10 bg-white/40 px-4 py-3">
+      <span>
+        <span className="block text-sm font-medium text-ink-900">{label}</span>
+        <span className="mt-0.5 block text-[11px] text-ink-300">{hint}</span>
+      </span>
+      <input type="checkbox" checked={checked} onChange={event => onChange(event.target.checked)} className="h-4 w-4" />
+    </label>
+  );
+}
 
 export function SettingsPage() {
   const queryClient = useQueryClient();
+  const [tab, setTab] = useState<TabId>('site');
   const settings = useQuery({
     queryKey: ['admin', 'settings'],
     queryFn: () => api<SettingsMap>('/api/admin/settings')
   });
 
-  const [form, setForm] = useState({ ...DEFAULTS, download_enabled: false, organize_by_category: true });
+  const [form, setForm] = useState<SettingsForm>({ ...DEFAULTS });
   const [newAiKey, setNewAiKey] = useState('');
   const [clearAiKey, setClearAiKey] = useState(false);
   const [restoring, setRestoring] = useState(false);
@@ -126,6 +208,15 @@ export function SettingsPage() {
       site_description: String(data.site_description || DEFAULTS.site_description),
       announcement: String(data.announcement || ''),
       media_base_url: String(data.media_base_url || ''),
+      download_enabled: String(data.download_enabled ?? 'false') === 'true' ? 'true' : 'false',
+      organize_by_category: String(data.organize_by_category ?? 'true') === 'true' ? 'true' : 'false',
+      auto_publish_threshold: String(data.auto_publish_threshold || DEFAULTS.auto_publish_threshold),
+      max_upload_txt_mb: String(data.max_upload_txt_mb ?? DEFAULTS.max_upload_txt_mb),
+      max_upload_epub_mb: String(data.max_upload_epub_mb ?? DEFAULTS.max_upload_epub_mb),
+      max_upload_other_mb: String(data.max_upload_other_mb ?? DEFAULTS.max_upload_other_mb),
+      import_upload_concurrency: String(data.import_upload_concurrency ?? DEFAULTS.import_upload_concurrency),
+      txt_stream_threshold_mb: String(data.txt_stream_threshold_mb ?? DEFAULTS.txt_stream_threshold_mb),
+      txt_stream_chunk_mb: String(data.txt_stream_chunk_mb ?? DEFAULTS.txt_stream_chunk_mb),
       ai_provider: String(data.ai_provider || DEFAULTS.ai_provider),
       ai_model: String(data.ai_model || DEFAULTS.ai_model),
       ai_external_base_url: String(data.ai_external_base_url || DEFAULTS.ai_external_base_url),
@@ -134,38 +225,32 @@ export function SettingsPage() {
       ai_filename_model: String(data.ai_filename_model || ''),
       ai_classify_provider: String(data.ai_classify_provider || ''),
       ai_classify_model: String(data.ai_classify_model || ''),
-      ai_temperature: String(data.ai_temperature ?? '0.2'),
-      ai_filename_max_tokens: String(data.ai_filename_max_tokens ?? '1200'),
-      ai_classify_max_tokens: String(data.ai_classify_max_tokens ?? '3000'),
-      ai_filename_prompt: String(data.ai_filename_prompt || ''),
-      ai_classify_prompt: String(data.ai_classify_prompt || ''),
-      ai_opening_chars: String(data.ai_opening_chars ?? '5000'),
+      ai_temperature: String(data.ai_temperature ?? DEFAULTS.ai_temperature),
+      ai_filename_max_tokens: String(data.ai_filename_max_tokens ?? DEFAULTS.ai_filename_max_tokens),
+      ai_classify_max_tokens: String(data.ai_classify_max_tokens ?? DEFAULTS.ai_classify_max_tokens),
+      ai_filename_prompt: String(data.ai_filename_prompt || '').trim() || DEFAULT_FILENAME_PROMPT,
+      ai_classify_prompt: String(data.ai_classify_prompt || '').trim() || DEFAULT_CLASSIFY_PROMPT,
+      ai_opening_prompt: String(data.ai_opening_prompt || '').trim() || DEFAULT_OPENING_PROMPT,
+      ai_opening_chars: String(data.ai_opening_chars ?? DEFAULTS.ai_opening_chars),
       ai_tag_vocabulary: String(data.ai_tag_vocabulary || DEFAULTS.ai_tag_vocabulary),
       metadata_providers: String(data.metadata_providers || DEFAULTS.metadata_providers),
       metadata_browser_fallback: String(data.metadata_browser_fallback ?? 'true'),
-      metadata_browser_concurrency: String(data.metadata_browser_concurrency ?? '8'),
-      metadata_browser_wait_ms: String(data.metadata_browser_wait_ms ?? '1000'),
-      max_upload_txt_mb: String(data.max_upload_txt_mb ?? '30'),
-      max_upload_epub_mb: String(data.max_upload_epub_mb ?? '50'),
-      max_upload_other_mb: String(data.max_upload_other_mb ?? '100'),
-      import_upload_concurrency: String(data.import_upload_concurrency ?? '4'),
-      txt_stream_threshold_mb: String(data.txt_stream_threshold_mb ?? '20'),
-      txt_stream_chunk_mb: String(data.txt_stream_chunk_mb ?? '15'),
+      metadata_browser_concurrency: String(data.metadata_browser_concurrency ?? DEFAULTS.metadata_browser_concurrency),
+      metadata_browser_wait_ms: String(data.metadata_browser_wait_ms ?? DEFAULTS.metadata_browser_wait_ms),
       auto_enrich_enabled: String(data.auto_enrich_enabled ?? 'false'),
-      auto_enrich_interval_minutes: String(data.auto_enrich_interval_minutes ?? '30'),
-      auto_enrich_batch_size: String(data.auto_enrich_batch_size ?? '50'),
-      job_stale_minutes: String(data.job_stale_minutes ?? '10'),
+      auto_enrich_interval_minutes: String(
+        data.auto_enrich_interval_minutes ?? DEFAULTS.auto_enrich_interval_minutes
+      ),
+      auto_enrich_batch_size: String(data.auto_enrich_batch_size ?? DEFAULTS.auto_enrich_batch_size),
+      job_stale_minutes: String(data.job_stale_minutes ?? DEFAULTS.job_stale_minutes),
       ai_audit_use_ai: String(data.ai_audit_use_ai ?? 'true'),
-      ai_audit_batch_size: String(data.ai_audit_batch_size ?? '100'),
+      ai_audit_batch_size: String(data.ai_audit_batch_size ?? DEFAULTS.ai_audit_batch_size),
       search_mode: String(data.search_mode || 'fts'),
       open_api_enabled: String(data.open_api_enabled || 'true'),
       open_api_key: String(data.open_api_key || ''),
-      open_api_rate_limit: String(data.open_api_rate_limit ?? '120'),
+      open_api_rate_limit: String(data.open_api_rate_limit ?? DEFAULTS.open_api_rate_limit),
       alert_webhook_url: String(data.alert_webhook_url || ''),
-      cors_origins: String(data.cors_origins || DEFAULTS.cors_origins),
-      auto_publish_threshold: String(data.auto_publish_threshold || DEFAULTS.auto_publish_threshold),
-      download_enabled: String(data.download_enabled) === 'true',
-      organize_by_category: String(data.organize_by_category ?? 'true') === 'true'
+      cors_origins: String(data.cors_origins || DEFAULTS.cors_origins)
     });
   }, [settings.data]);
 
@@ -189,6 +274,7 @@ export function SettingsPage() {
         ai_classify_max_tokens: Number(form.ai_classify_max_tokens),
         ai_filename_prompt: form.ai_filename_prompt,
         ai_classify_prompt: form.ai_classify_prompt,
+        ai_opening_prompt: form.ai_opening_prompt,
         ai_opening_chars: Number(form.ai_opening_chars),
         ai_tag_vocabulary: form.ai_tag_vocabulary,
         metadata_providers: form.metadata_providers,
@@ -214,8 +300,8 @@ export function SettingsPage() {
         alert_webhook_url: form.alert_webhook_url,
         cors_origins: form.cors_origins,
         auto_publish_threshold: Number(form.auto_publish_threshold),
-        download_enabled: form.download_enabled,
-        organize_by_category: form.organize_by_category,
+        download_enabled: form.download_enabled === 'true',
+        organize_by_category: form.organize_by_category === 'true',
         ...(clearAiKey ? { ai_external_api_key: '' } : newAiKey ? { ai_external_api_key: newAiKey } : {})
       }),
     onSuccess: async () => {
@@ -305,53 +391,84 @@ export function SettingsPage() {
   if (settings.isLoading) return <LoadingBlock label="正在读取设置" />;
   if (settings.error || !settings.data) return <ErrorState message="设置加载失败" retry={() => settings.refetch()} />;
 
+  const saveButton = (
+    <Button loading={save.isPending} onClick={() => save.mutate()}>
+      <Save className="h-4 w-4" /> 保存设置
+    </Button>
+  );
+
   return (
     <div>
       <AdminPageHeader
         title="站点设置"
-        description="站点信息、下载开关、AI 模型与 Open API 配置。"
-        actions={
-          <Button loading={save.isPending} onClick={() => save.mutate()}>
-            <Save className="h-4 w-4" /> 保存设置
-          </Button>
-        }
+        description="站点信息、AI 与抓取、自动化任务、搜索接口与维护配置。切换页签不会丢失未保存的修改。"
+        actions={saveButton}
       />
 
-      <div className="grid gap-4 lg:grid-cols-2">
+      <div className="mb-5 flex flex-wrap gap-1.5 rounded-2xl border border-ink-900/10 bg-white/45 p-1.5">
+        {TABS.map(item => {
+          const Icon = item.icon;
+          return (
+            <button
+              key={item.id}
+              type="button"
+              role="tab"
+              aria-selected={tab === item.id}
+              onClick={() => setTab(item.id)}
+              className={cn(
+                'flex items-center gap-1.5 rounded-xl px-3.5 py-2 text-xs font-medium transition',
+                tab === item.id
+                  ? 'bg-ink-900 text-paper shadow-[0_8px_20px_-14px_rgba(11,20,38,0.9)]'
+                  : 'text-ink-500 hover:bg-white/70 hover:text-ink-900'
+              )}
+            >
+              <Icon className="h-3.5 w-3.5" />
+              {item.label}
+            </button>
+          );
+        })}
+      </div>
+
+      {tab === 'site' ? (
         <AdminPanel title="站点信息">
           <div className="space-y-4">
-            <Field label="站点名称"><Input value={form.site_name} onChange={event => setForm({ ...form, site_name: event.target.value })} /></Field>
-            <Field label="站点描述"><Textarea rows={2} value={form.site_description} onChange={event => setForm({ ...form, site_description: event.target.value })} /></Field>
-            <Field label="公告" hint="显示在首页顶部，留空不显示"><Textarea rows={2} value={form.announcement} onChange={event => setForm({ ...form, announcement: event.target.value })} /></Field>
-            <Field label="媒体基础 URL（预留）" hint="当前封面统一走 /media；配置 R2 自定义域后可在此切换到独立域名">
-              <Input value={form.media_base_url} onChange={event => setForm({ ...form, media_base_url: event.target.value })} placeholder="https://img.inkseek.wort.uk" />
+            <div className="grid gap-4 lg:grid-cols-2">
+              <Field label="站点名称">
+                <Input value={form.site_name} onChange={event => setForm({ ...form, site_name: event.target.value })} />
+              </Field>
+              <Field label="站点描述">
+                <Input
+                  value={form.site_description}
+                  onChange={event => setForm({ ...form, site_description: event.target.value })}
+                />
+              </Field>
+            </div>
+            <Field label="公告" hint="显示在首页顶部，留空不显示">
+              <Textarea
+                rows={2}
+                value={form.announcement}
+                onChange={event => setForm({ ...form, announcement: event.target.value })}
+              />
             </Field>
-            <label className="flex items-center justify-between gap-4 rounded-xl border border-ink-900/10 bg-white/40 px-4 py-3">
-              <span>
-                <span className="block text-sm font-medium text-ink-900">开放原始文件下载</span>
-                <span className="mt-0.5 block text-[11px] text-ink-300">关闭时前台隐藏下载按钮，API 也会拒绝下载</span>
-              </span>
-              <input
-                type="checkbox"
-                checked={form.download_enabled}
-                onChange={event => setForm({ ...form, download_enabled: event.target.checked })}
-                className="h-4 w-4"
+            <Field label="媒体基础 URL（预留）" hint="当前封面统一走 /media；配置 R2 自定义域后可在此切换到独立域名">
+              <Input
+                value={form.media_base_url}
+                onChange={event => setForm({ ...form, media_base_url: event.target.value })}
+                placeholder="https://img.inkseek.wort.uk"
               />
-            </label>
-            <label className="flex items-center justify-between gap-4 rounded-xl border border-ink-900/10 bg-white/40 px-4 py-3">
-              <span>
-                <span className="block text-sm font-medium text-ink-900">按分类整理存储目录</span>
-                <span className="mt-0.5 block text-[11px] text-ink-300">
-                  上传先进 inbox/，AI 分类后移动到 library/分类/bookId/；关闭则保留 inbox 原路径
-                </span>
-              </span>
-              <input
-                type="checkbox"
-                checked={form.organize_by_category}
-                onChange={event => setForm({ ...form, organize_by_category: event.target.checked })}
-                className="h-4 w-4"
-              />
-            </label>
+            </Field>
+            <SwitchRow
+              label="开放原始文件下载"
+              hint="关闭时前台隐藏下载按钮，API 也会拒绝下载"
+              checked={form.download_enabled === 'true'}
+              onChange={checked => setForm({ ...form, download_enabled: checked ? 'true' : 'false' })}
+            />
+            <SwitchRow
+              label="按分类整理存储目录"
+              hint="上传先进 inbox/，AI 分类后移动到 library/分类/bookId/；关闭则保留 inbox 原路径"
+              checked={form.organize_by_category === 'true'}
+              onChange={checked => setForm({ ...form, organize_by_category: checked ? 'true' : 'false' })}
+            />
             <Field label="自动发布阈值" hint="0-1；置信度达到阈值且具备封面时自动发布，否则进入待审核">
               <Input
                 type="number"
@@ -362,7 +479,7 @@ export function SettingsPage() {
                 onChange={event => setForm({ ...form, auto_publish_threshold: event.target.value })}
               />
             </Field>
-            <div className="grid gap-3 sm:grid-cols-2 xl:grid-cols-4">
+            <div className="grid gap-3 sm:grid-cols-2 xl:grid-cols-3">
               <Field label="TXT 上限（MB）" hint="默认 30">
                 <Input
                   type="number"
@@ -390,7 +507,7 @@ export function SettingsPage() {
                   onChange={event => setForm({ ...form, max_upload_other_mb: event.target.value })}
                 />
               </Field>
-              <Field label="导入并发数" hint="1-8；同时上传的文件数，默认 2，批量初始化时可调高">
+              <Field label="导入并发数" hint="1-8；同时上传的文件数，批量初始化时可调高">
                 <Input
                   type="number"
                   min={1}
@@ -420,104 +537,149 @@ export function SettingsPage() {
             </div>
           </div>
         </AdminPanel>
+      ) : null}
 
-        <AdminPanel title="AI 与抓取">
-          <div className="space-y-4">
-            <Field label="AI 模式">
-              <Select value={form.ai_provider} onChange={event => setForm({ ...form, ai_provider: event.target.value })}>
-                <option value="hybrid">混合（推荐）</option>
-                <option value="workers">仅 Workers AI</option>
-                <option value="external">仅外部 API</option>
-                <option value="off">关闭 AI</option>
-              </Select>
-            </Field>
-            <Field label="Workers AI 模型" hint="默认 @cf/qwen/qwen3.8-27b，可替换为账号可用模型">
-              <Input value={form.ai_model} onChange={event => setForm({ ...form, ai_model: event.target.value })} />
-            </Field>
-            <Field label="外部 API 地址" hint="NVIDIA NIM 填 https://integrate.api.nvidia.com/v1">
-              <Input value={form.ai_external_base_url} onChange={event => setForm({ ...form, ai_external_base_url: event.target.value })} />
-            </Field>
-            <Field label="外部模型" hint="NVIDIA 示例：meta/llama-3.1-70b-instruct；JSON 任务建议用 instruct 模型，推理模型会自动读取 reasoning_content">
-              <Input value={form.ai_external_model} onChange={event => setForm({ ...form, ai_external_model: event.target.value })} placeholder="meta/llama-3.1-70b-instruct" />
-            </Field>
-            <div className="flex flex-wrap gap-2">
-              <button
-                type="button"
-                className="text-[11px] text-vermilion hover:underline"
-                onClick={() =>
-                  setForm({
-                    ...form,
-                    ai_external_base_url: 'https://integrate.api.nvidia.com/v1',
-                    ai_external_model: 'meta/llama-3.1-70b-instruct'
-                  })
+      {tab === 'ai' ? (
+        <div className="grid gap-4 xl:grid-cols-2">
+          <AdminPanel title="AI 运行模式" description="全局模型与密钥；分环节模型可在下方单独覆盖。">
+            <div className="space-y-4">
+              <Field label="AI 模式">
+                <Select
+                  value={form.ai_provider}
+                  onChange={event => setForm({ ...form, ai_provider: event.target.value })}
+                >
+                  <option value="hybrid">混合（推荐）</option>
+                  <option value="workers">仅 Workers AI</option>
+                  <option value="external">仅外部 API</option>
+                  <option value="off">关闭 AI</option>
+                </Select>
+              </Field>
+              <Field label="Workers AI 模型" hint="默认 @cf/qwen/qwen3.8-27b，可替换为账号可用模型">
+                <Input value={form.ai_model} onChange={event => setForm({ ...form, ai_model: event.target.value })} />
+              </Field>
+              <Field label="外部 API 地址" hint="NVIDIA NIM 填 https://integrate.api.nvidia.com/v1">
+                <Input
+                  value={form.ai_external_base_url}
+                  onChange={event => setForm({ ...form, ai_external_base_url: event.target.value })}
+                />
+              </Field>
+              <Field
+                label="外部模型"
+                hint="NVIDIA 示例：meta/llama-3.1-70b-instruct；JSON 任务建议用 instruct 模型，推理模型会自动读取 reasoning_content"
+              >
+                <Input
+                  value={form.ai_external_model}
+                  onChange={event => setForm({ ...form, ai_external_model: event.target.value })}
+                  placeholder="meta/llama-3.1-70b-instruct"
+                />
+              </Field>
+              <div className="flex flex-wrap gap-3">
+                <button
+                  type="button"
+                  className="text-[11px] text-vermilion hover:underline"
+                  onClick={() =>
+                    setForm({
+                      ...form,
+                      ai_external_base_url: 'https://integrate.api.nvidia.com/v1',
+                      ai_external_model: 'meta/llama-3.1-70b-instruct'
+                    })
+                  }
+                >
+                  使用 NVIDIA NIM 预设（OpenAI 兼容）
+                </button>
+                <button type="button" className="text-[11px] text-ink-500 hover:underline" onClick={() => testExternal()}>
+                  测试外部 API
+                </button>
+              </div>
+              <Field
+                label="外部 API Key"
+                hint={
+                  settings.data.ai_external_api_key_configured
+                    ? '已配置；留空保持不变'
+                    : '未配置；填写后启用外部 AI（NVIDIA Key 以 nvapi- 开头）'
                 }
               >
-                使用 NVIDIA NIM 预设（OpenAI 兼容）
-              </button>
-              <button
-                type="button"
-                className="text-[11px] text-ink-500 hover:underline"
-                onClick={() => testExternal()}
-              >
-                测试外部 API
-              </button>
+                <Input
+                  type="password"
+                  value={newAiKey}
+                  onChange={event => {
+                    setNewAiKey(event.target.value);
+                    setClearAiKey(false);
+                  }}
+                  placeholder={settings.data.ai_external_api_key_configured ? '已配置，输入新 Key 可替换' : 'sk-...'}
+                />
+              </Field>
+              {settings.data.ai_external_api_key_configured ? (
+                <button
+                  type="button"
+                  onClick={() => {
+                    setClearAiKey(true);
+                    setNewAiKey('');
+                  }}
+                  className="text-[11px] text-red-600 hover:underline"
+                >
+                  {clearAiKey ? '将在保存时清除 Key（点击撤销）' : '清除已配置的 Key'}
+                </button>
+              ) : null}
+              <div className="grid gap-3 sm:grid-cols-3">
+                <Field label="温度" hint="0-1.5，越低越稳定">
+                  <Input
+                    type="number"
+                    min={0}
+                    max={1.5}
+                    step={0.1}
+                    value={form.ai_temperature}
+                    onChange={event => setForm({ ...form, ai_temperature: event.target.value })}
+                  />
+                </Field>
+                <Field label="基础信息识别 max tokens">
+                  <Input
+                    type="number"
+                    min={200}
+                    max={8000}
+                    step={100}
+                    value={form.ai_filename_max_tokens}
+                    onChange={event => setForm({ ...form, ai_filename_max_tokens: event.target.value })}
+                  />
+                </Field>
+                <Field label="AI 补全 max tokens">
+                  <Input
+                    type="number"
+                    min={500}
+                    max={16000}
+                    step={100}
+                    value={form.ai_classify_max_tokens}
+                    onChange={event => setForm({ ...form, ai_classify_max_tokens: event.target.value })}
+                  />
+                </Field>
+              </div>
             </div>
-            <Field label="外部 API Key" hint={settings.data.ai_external_api_key_configured ? '已配置；留空保持不变' : '未配置；填写后启用外部 AI（NVIDIA Key 以 nvapi- 开头）'}>
-              <Input
-                type="password"
-                value={newAiKey}
-                onChange={event => {
-                  setNewAiKey(event.target.value);
-                  setClearAiKey(false);
-                }}
-                placeholder={settings.data.ai_external_api_key_configured ? '已配置，输入新 Key 可替换' : 'sk-...'}
-              />
-            </Field>
-            {settings.data.ai_external_api_key_configured ? (
-              <button
-                type="button"
-                onClick={() => {
-                  setClearAiKey(true);
-                  setNewAiKey('');
-                }}
-                className="text-[11px] text-red-600 hover:underline"
-              >
-                {clearAiKey ? '将在保存时清除 Key（点击撤销）' : '清除已配置的 Key'}
-              </button>
-            ) : null}
+          </AdminPanel>
 
-            <div className="grid gap-3 sm:grid-cols-4">
-              <Field label="温度" hint="0-1.5，越低越稳定">
-                <Input
-                  type="number"
-                  min={0}
-                  max={1.5}
-                  step={0.1}
-                  value={form.ai_temperature}
-                  onChange={event => setForm({ ...form, ai_temperature: event.target.value })}
-                />
-              </Field>
-              <Field label="文件名识别 max tokens">
-                <Input
-                  type="number"
-                  min={200}
-                  max={8000}
-                  step={100}
-                  value={form.ai_filename_max_tokens}
-                  onChange={event => setForm({ ...form, ai_filename_max_tokens: event.target.value })}
-                />
-              </Field>
-              <Field label="分类简介 max tokens">
-                <Input
-                  type="number"
-                  min={500}
-                  max={16000}
-                  step={100}
-                  value={form.ai_classify_max_tokens}
-                  onChange={event => setForm({ ...form, ai_classify_max_tokens: event.target.value })}
-                />
-              </Field>
-              <Field label="开头识别字符数" hint="无作者时截取正文开头识别主角名，200-8000">
+          <AdminPanel title="提示词" description="以下是当前生效的默认提示词，可直接修改；输出格式由系统固定。">
+            <div className="space-y-5">
+              <PromptField
+                label="基础信息识别提示词"
+                hint="输入为文件名 + 正文开头。书名以文件名为准；作者、分类、标签只采用文件名或正文开头中明确写出的内容，没有明确写出时留空，不允许猜测编造。"
+                value={form.ai_filename_prompt}
+                defaultValue={DEFAULT_FILENAME_PROMPT}
+                onChange={value => setForm({ ...form, ai_filename_prompt: value })}
+              />
+              <PromptField
+                label="AI 补全提示词（分类 / 简介 / 标签 / 连载状态）"
+                hint="分类与标签候选清单会自动追加到提示词；标签只能从「AI 标签清单」中选择。"
+                value={form.ai_classify_prompt}
+                defaultValue={DEFAULT_CLASSIFY_PROMPT}
+                onChange={value => setForm({ ...form, ai_classify_prompt: value })}
+              />
+              <PromptField
+                label="主角名识别提示词"
+                hint="仅在没有作者时触发，用于从正文开头提取主角名，供百度百科词条旁证校验；复用「基础信息识别」的模型配置。"
+                value={form.ai_opening_prompt}
+                defaultValue={DEFAULT_OPENING_PROMPT}
+                onChange={value => setForm({ ...form, ai_opening_prompt: value })}
+              />
+              <Field label="主角名识别截取字符数" hint="从正文开头截取多少个字符用于识别，200-8000，默认 5000">
                 <Input
                   type="number"
                   min={200}
@@ -528,348 +690,309 @@ export function SettingsPage() {
                 />
               </Field>
             </div>
+          </AdminPanel>
 
-            <Field label="文件名识别提示词" hint="留空使用内置默认；只改 system prompt，输出格式由系统固定">
-              <Textarea
-                rows={3}
-                value={form.ai_filename_prompt}
-                onChange={event => setForm({ ...form, ai_filename_prompt: event.target.value })}
-                placeholder="留空使用默认提示词"
-              />
-            </Field>
-            <Field label="分类/简介提示词" hint="留空使用内置默认；标签候选清单会自动追加到提示词">
-              <Textarea
-                rows={3}
-                value={form.ai_classify_prompt}
-                onChange={event => setForm({ ...form, ai_classify_prompt: event.target.value })}
-                placeholder="留空使用默认提示词"
-              />
-            </Field>
-
-            <div className="rounded-xl border border-ink-900/10 bg-white/40 p-3">
-              <div className="mb-3 flex items-center justify-between gap-2">
-                <div>
-                  <p className="text-xs font-semibold text-ink-900">分环节模型</p>
-                  <p className="mt-0.5 text-[10px] text-ink-300">留空继承全局；外部模型名以服务商控制台为准</p>
+          <AdminPanel title="分环节模型" description="留空继承全局；外部模型名以服务商控制台为准。">
+            <div className="space-y-3">
+              {[
+                {
+                  task: 'filename' as const,
+                  label: '基础信息识别',
+                  provider: form.ai_filename_provider,
+                  model: form.ai_filename_model,
+                  setProvider: (value: string) => setForm({ ...form, ai_filename_provider: value }),
+                  setModel: (value: string) => setForm({ ...form, ai_filename_model: value })
+                },
+                {
+                  task: 'classify' as const,
+                  label: '分类 / 简介 / 标签 / 连载状态',
+                  provider: form.ai_classify_provider,
+                  model: form.ai_classify_model,
+                  setProvider: (value: string) => setForm({ ...form, ai_classify_provider: value }),
+                  setModel: (value: string) => setForm({ ...form, ai_classify_model: value })
+                }
+              ].map(item => (
+                <div key={item.task} className="grid gap-2 sm:grid-cols-[130px_110px_1fr_auto] sm:items-center">
+                  <span className="text-xs text-ink-700">{item.label}</span>
+                  <select className="input input-sm" value={item.provider} onChange={event => item.setProvider(event.target.value)}>
+                    <option value="">继承全局</option>
+                    <option value="workers">Workers AI</option>
+                    <option value="external">外部 API</option>
+                  </select>
+                  <Input
+                    className="input-sm"
+                    value={item.model}
+                    onChange={event => item.setModel(event.target.value)}
+                    placeholder="留空继承全局模型"
+                  />
+                  <Button variant="ghost" size="sm" loading={testAi.isPending} onClick={() => testTask(item.task)}>
+                    <PlugZap className="h-3.5 w-3.5" /> 测试
+                  </Button>
                 </div>
-                <PlugZap className="h-4 w-4 text-ink-300" />
+              ))}
+              <p className="text-[11px] leading-relaxed text-ink-300">
+                主角名识别与基础信息识别共用模型配置，不单独占用外部请求额度。
+              </p>
+            </div>
+          </AdminPanel>
+
+          <AdminPanel title="标签与可信源抓取">
+            <div className="space-y-4">
+              <Field
+                label="AI 标签清单"
+                hint="逗号分隔；AI 只能从该清单选标签，可信源标签不受限制。清空恢复内置 74 项"
+              >
+                <Textarea
+                  rows={3}
+                  value={form.ai_tag_vocabulary}
+                  onChange={event => setForm({ ...form, ai_tag_vocabulary: event.target.value })}
+                  placeholder="豪门,孤儿,盗贼,特工,黑客,明星..."
+                />
+              </Field>
+              <Field label="元数据抓取源" hint="默认 baike,qidian：百科优先，成功则不再请求起点；填 none 关闭抓取">
+                <Input
+                  value={form.metadata_providers}
+                  onChange={event => setForm({ ...form, metadata_providers: event.target.value })}
+                />
+              </Field>
+              <SwitchRow
+                label="反爬页面用 Browser Rendering"
+                hint="起点/百科直连被挑战时，用 Cloudflare 无头浏览器执行 JS 再抓取；免费额度每天 10 分钟"
+                checked={form.metadata_browser_fallback === 'true'}
+                onChange={checked => setForm({ ...form, metadata_browser_fallback: checked ? 'true' : 'false' })}
+              />
+              <div className="grid gap-3 sm:grid-cols-2">
+                <Field label="浏览器并发上限" hint="1-10；账号级并发由 Cloudflare Browser Rendering 限制">
+                  <Input
+                    type="number"
+                    min={1}
+                    max={10}
+                    value={form.metadata_browser_concurrency}
+                    onChange={event => setForm({ ...form, metadata_browser_concurrency: event.target.value })}
+                  />
+                </Field>
+                <Field label="渲染等待（ms）" hint="JS 探针加载后的额外等待，默认 1000">
+                  <Input
+                    type="number"
+                    min={500}
+                    max={10000}
+                    step={100}
+                    value={form.metadata_browser_wait_ms}
+                    onChange={event => setForm({ ...form, metadata_browser_wait_ms: event.target.value })}
+                  />
+                </Field>
               </div>
-              <div className="space-y-3">
-                {[
-                  {
-                    task: 'filename' as const,
-                    label: '文件名识别',
-                    provider: form.ai_filename_provider,
-                    model: form.ai_filename_model,
-                    setProvider: (value: string) => setForm({ ...form, ai_filename_provider: value }),
-                    setModel: (value: string) => setForm({ ...form, ai_filename_model: value })
-                  },
-                  {
-                    task: 'classify' as const,
-                    label: '分类 / 简介 / 标签',
-                    provider: form.ai_classify_provider,
-                    model: form.ai_classify_model,
-                    setProvider: (value: string) => setForm({ ...form, ai_classify_provider: value }),
-                    setModel: (value: string) => setForm({ ...form, ai_classify_model: value })
-                  }
-                ].map(item => (
-                  <div key={item.task} className="grid gap-2 sm:grid-cols-[92px_110px_1fr_auto] sm:items-center">
-                    <span className="text-xs text-ink-700">{item.label}</span>
-                    <select
-                      className="input input-sm"
-                      value={item.provider}
-                      onChange={event => item.setProvider(event.target.value)}
-                    >
-                      <option value="">继承全局</option>
-                      <option value="workers">Workers AI</option>
-                      <option value="external">外部 API</option>
-                    </select>
-                    <Input
-                      className="input-sm"
-                      value={item.model}
-                      onChange={event => item.setModel(event.target.value)}
-                      placeholder="留空继承全局模型"
-                    />
+            </div>
+          </AdminPanel>
+        </div>
+      ) : null}
+
+      {tab === 'automation' ? (
+        <div className="grid gap-4 xl:grid-cols-2">
+          <AdminPanel title="定时补全">
+            <div className="space-y-4">
+              <p className="text-[11px] leading-relaxed text-ink-300">
+                大批量导入时可以先把「元数据抓取源」设为 none 快速入库，再开启定时补全，让系统按间隔分批抓取，避免实时并发过高被外部站点限流。
+                补全只处理「已解析出章节、但从未抓过元数据」的书。
+              </p>
+              <SwitchRow
+                label="启用定时补全"
+                hint="每 15 分钟检查一次是否到点；抓取源为 none 时自动跳过"
+                checked={form.auto_enrich_enabled === 'true'}
+                onChange={checked => setForm({ ...form, auto_enrich_enabled: checked ? 'true' : 'false' })}
+              />
+              <div className="grid gap-3 sm:grid-cols-2">
+                <Field label="补全间隔（分钟）" hint="15-1440，默认 30">
+                  <Input
+                    type="number"
+                    min={15}
+                    max={1440}
+                    value={form.auto_enrich_interval_minutes}
+                    onChange={event => setForm({ ...form, auto_enrich_interval_minutes: event.target.value })}
+                  />
+                </Field>
+                <Field label="每次补全本数" hint="1-200，默认 50；每轮最多入队这么多本">
+                  <Input
+                    type="number"
+                    min={1}
+                    max={200}
+                    value={form.auto_enrich_batch_size}
+                    onChange={event => setForm({ ...form, auto_enrich_batch_size: event.target.value })}
+                  />
+                </Field>
+              </div>
+              {scheduleStatus.data ? (
+                <div className="rounded-xl border border-ink-900/10 bg-white/40 px-4 py-3 text-xs">
+                  <div className="flex flex-wrap items-center gap-x-4 gap-y-1 text-ink-500">
+                    <span>
+                      待补全 <b className="text-ink-900">{scheduleStatus.data.pending}</b> 本
+                    </span>
+                    <span>
+                      上次调度{' '}
+                      <b className="text-ink-900">
+                        {scheduleStatus.data.lastRun ? new Date(scheduleStatus.data.lastRun).toLocaleString() : '从未执行'}
+                      </b>
+                    </span>
+                    <span className={scheduleStatus.data.providersEnabled ? 'text-jade' : 'text-red-600'}>
+                      抓取源{scheduleStatus.data.providersEnabled ? '已启用' : '已关闭（none）'}
+                    </span>
+                  </div>
+                  <div className="mt-2">
                     <Button
                       variant="ghost"
                       size="sm"
-                      loading={testAi.isPending}
-                      onClick={() => testTask(item.task)}
+                      loading={runEnrichNow.isPending}
+                      onClick={() => runEnrichNow.mutate()}
+                      disabled={!scheduleStatus.data.providersEnabled}
                     >
-                      <PlugZap className="h-3.5 w-3.5" /> 测试
+                      立即补全一批（{scheduleStatus.data.batchSize} 本）
                     </Button>
                   </div>
-                ))}
-              </div>
+                </div>
+              ) : null}
             </div>
+          </AdminPanel>
 
-            <Field label="AI 标签清单" hint="逗号分隔；AI 只能从该清单选标签，可信源标签不受限制。清空恢复内置 74 项">
-              <Textarea
-                rows={3}
-                value={form.ai_tag_vocabulary}
-                onChange={event => setForm({ ...form, ai_tag_vocabulary: event.target.value })}
-                placeholder="豪门,孤儿,盗贼,特工,黑客,明星..."
-              />
-            </Field>
-
-            <Field label="元数据抓取源" hint="默认 baike,qidian：百科优先，失败才回退起点；填 none 关闭抓取">
-              <Input value={form.metadata_providers} onChange={event => setForm({ ...form, metadata_providers: event.target.value })} />
-            </Field>
-
-            <label className="flex items-center justify-between gap-4 rounded-xl border border-ink-900/10 bg-white/40 px-4 py-3">
-              <span>
-                <span className="block text-sm font-medium text-ink-900">反爬页面用 Browser Rendering</span>
-                <span className="mt-0.5 block text-[11px] text-ink-300">
-                  起点/百科直连被挑战时，用 Cloudflare 无头浏览器执行 JS 再抓取；免费额度每天 10 分钟
-                </span>
-              </span>
-              <input
-                type="checkbox"
-                checked={form.metadata_browser_fallback === 'true'}
-                onChange={event =>
-                  setForm({ ...form, metadata_browser_fallback: event.target.checked ? 'true' : 'false' })
-                }
-                className="h-4 w-4"
-              />
-            </label>
-            <div className="grid gap-3 sm:grid-cols-2">
-              <Field label="浏览器并发上限" hint="1-10；账号级并发由 Cloudflare Browser Rendering 限制">
+          <AdminPanel title="任务与 AI 整理">
+            <div className="space-y-4">
+              <Field
+                label="僵死任务判定（分钟）"
+                hint="10-120，默认 10；任务超过该时间没有心跳就自动回收，未达重试上限的重新入队"
+              >
                 <Input
                   type="number"
-                  min={1}
-                  max={10}
-                  value={form.metadata_browser_concurrency}
-                  onChange={event => setForm({ ...form, metadata_browser_concurrency: event.target.value })}
+                  min={10}
+                  max={120}
+                  value={form.job_stale_minutes}
+                  onChange={event => setForm({ ...form, job_stale_minutes: event.target.value })}
                 />
               </Field>
-              <Field label="渲染等待（ms）" hint="JS 探针加载后的额外等待，默认 1000">
-                <Input
-                  type="number"
-                  min={500}
-                  max={10000}
-                  step={100}
-                  value={form.metadata_browser_wait_ms}
-                  onChange={event => setForm({ ...form, metadata_browser_wait_ms: event.target.value })}
-                />
-              </Field>
-            </div>
-          </div>
-        </AdminPanel>
-
-        <AdminPanel title="定时补全与 AI 整理">
-          <div className="space-y-4">
-            <p className="text-[11px] leading-relaxed text-ink-300">
-              大批量导入时可以先把「元数据抓取源」设为 none 快速入库，再开启这里的定时补全，让系统按间隔分批抓取，
-              避免实时并发过高被外部站点限流。补全只处理「已解析出章节、但从未抓过元数据」的书。
-            </p>
-            <label className="flex items-center justify-between gap-4 rounded-xl border border-ink-900/10 bg-white/40 px-4 py-3">
-              <span>
-                <span className="block text-sm font-medium text-ink-900">启用定时补全</span>
-                <span className="mt-0.5 block text-[11px] text-ink-300">
-                  每 15 分钟检查一次是否到点；抓取源为 none 时自动跳过
-                </span>
-              </span>
-              <input
-                type="checkbox"
-                checked={form.auto_enrich_enabled === 'true'}
-                onChange={event =>
-                  setForm({ ...form, auto_enrich_enabled: event.target.checked ? 'true' : 'false' })
-                }
-                className="h-4 w-4"
-              />
-            </label>
-            <div className="grid gap-3 sm:grid-cols-2">
-              <Field label="补全间隔（分钟）" hint="15-1440，默认 30">
-                <Input
-                  type="number"
-                  min={15}
-                  max={1440}
-                  value={form.auto_enrich_interval_minutes}
-                  onChange={event => setForm({ ...form, auto_enrich_interval_minutes: event.target.value })}
-                />
-              </Field>
-              <Field label="每次补全本数" hint="1-200，默认 50；每轮最多入队这么多本">
-                <Input
-                  type="number"
-                  min={1}
-                  max={200}
-                  value={form.auto_enrich_batch_size}
-                  onChange={event => setForm({ ...form, auto_enrich_batch_size: event.target.value })}
-                />
-              </Field>
-            </div>
-            <Field label="僵死任务判定（分钟）" hint="10-120，默认 10；任务超过该时间没有心跳就自动回收，未达重试上限的重新入队">
-              <Input
-                type="number"
-                min={10}
-                max={120}
-                value={form.job_stale_minutes}
-                onChange={event => setForm({ ...form, job_stale_minutes: event.target.value })}
-              />
-            </Field>
-            <label className="flex items-center justify-between gap-4 rounded-xl border border-ink-900/10 bg-white/40 px-4 py-3">
-              <span>
-                <span className="block text-sm font-medium text-ink-900">AI 查重时调用模型确认</span>
-                <span className="mt-0.5 block text-[11px] text-ink-300">
-                  规则拿不准的书名（错别字、多字少字、版本后缀）交给 AI 判断；关闭则只保留规则结果
-                </span>
-              </span>
-              <input
-                type="checkbox"
+              <SwitchRow
+                label="AI 查重时调用模型确认"
+                hint="规则拿不准的书名（错别字、多字少字、版本后缀）交给 AI 判断；关闭则只保留规则结果"
                 checked={form.ai_audit_use_ai === 'true'}
-                onChange={event => setForm({ ...form, ai_audit_use_ai: event.target.checked ? 'true' : 'false' })}
-                className="h-4 w-4"
+                onChange={checked => setForm({ ...form, ai_audit_use_ai: checked ? 'true' : 'false' })}
               />
-            </label>
-            <Field label="AI 整理每次扫描本数" hint="1-500，默认 100；分批扫描，避免单次任务过长">
-              <Input
-                type="number"
-                min={1}
-                max={500}
-                value={form.ai_audit_batch_size}
-                onChange={event => setForm({ ...form, ai_audit_batch_size: event.target.value })}
-              />
-            </Field>
-            {scheduleStatus.data ? (
-              <div className="rounded-xl border border-ink-900/10 bg-white/40 px-4 py-3 text-xs">
-                <div className="flex flex-wrap items-center gap-x-4 gap-y-1 text-ink-500">
-                  <span>
-                    待补全 <b className="text-ink-900">{scheduleStatus.data.pending}</b> 本
-                  </span>
-                  <span>
-                    上次调度{' '}
-                    <b className="text-ink-900">
-                      {scheduleStatus.data.lastRun
-                        ? new Date(scheduleStatus.data.lastRun).toLocaleString()
-                        : '从未执行'}
-                    </b>
-                  </span>
-                  <span className={scheduleStatus.data.providersEnabled ? 'text-jade' : 'text-red-600'}>
-                    抓取源{scheduleStatus.data.providersEnabled ? '已启用' : '已关闭（none）'}
-                  </span>
-                </div>
-                <div className="mt-2">
-                  <Button
-                    variant="ghost"
-                    size="sm"
-                    loading={runEnrichNow.isPending}
-                    onClick={() => runEnrichNow.mutate()}
-                    disabled={!scheduleStatus.data.providersEnabled}
-                  >
-                    立即补全一批（{scheduleStatus.data.batchSize} 本）
-                  </Button>
-                </div>
-              </div>
-            ) : null}
-          </div>
-        </AdminPanel>
-
-        <AdminPanel title="搜索">
-          <div className="space-y-4">
-            <Field label="搜索模式">
-              <Select value={form.search_mode} onChange={event => setForm({ ...form, search_mode: event.target.value })}>
-                <option value="fts">FTS5 2-gram（推荐）</option>
-                <option value="like">LIKE 模糊匹配</option>
-              </Select>
-            </Field>
-            <p className="text-[11px] leading-relaxed text-ink-300">
-              FTS5 对中文使用双字切分；修改搜索模式后即刻生效。若搜索异常可在任务中心重建索引。
-            </p>
-            <Button
-              variant="ghost"
-              size="sm"
-              onClick={async () => {
-                await api('/api/admin/search/rebuild', { method: 'POST', body: '{}' });
-                toast.success('索引重建任务已入队');
-              }}
-            >
-              重建搜索索引
-            </Button>
-          </div>
-        </AdminPanel>
-
-        <AdminPanel title="Open API">
-          <div className="space-y-4">
-            <label className="flex items-center justify-between gap-4 rounded-xl border border-ink-900/10 bg-white/40 px-4 py-3">
-              <span>
-                <span className="block text-sm font-medium text-ink-900">启用 Open API</span>
-                <span className="mt-0.5 block text-[11px] text-ink-300">供 Atlas 等聚合项目读取书目</span>
-              </span>
-              <input
-                type="checkbox"
-                checked={form.open_api_enabled === 'true'}
-                onChange={event => setForm({ ...form, open_api_enabled: event.target.checked ? 'true' : 'false' })}
-                className="h-4 w-4"
-              />
-            </label>
-            <Field label="API Key" hint="留空表示公开只读；填写后调用方需带 X-API-Key">
-              <Input value={form.open_api_key} onChange={event => setForm({ ...form, open_api_key: event.target.value })} />
-            </Field>
-            <Field label="限流（次/分钟/IP）" hint="默认 120；填 0 关闭限流">
-              <Input
-                type="number"
-                min={0}
-                max={10000}
-                value={form.open_api_rate_limit}
-                onChange={event => setForm({ ...form, open_api_rate_limit: event.target.value })}
-              />
-            </Field>
-            <Field label="CORS 允许来源" hint="逗号分隔，例如 https://atlas.wort.uk">
-              <Input value={form.cors_origins} onChange={event => setForm({ ...form, cors_origins: event.target.value })} />
-            </Field>
-            <p className="text-[11px] text-ink-300">
-              接口：<code>/api/open/v1/search?q=关键词</code>、<code>/api/open/v1/books?updated_since=毫秒</code>，
-              OpenSearch 描述：<code>/opensearch.xml</code>
-            </p>
-          </div>
-        </AdminPanel>
-
-        <AdminPanel title="备份与恢复">
-          <div className="space-y-4">
-            <p className="text-[11px] leading-relaxed text-ink-300">
-              导出 D1 元数据（书籍、作者、分类、标签、设置）。R2 原文与封面需用对象存储工具另行备份。
-              恢复采用「忽略已存在记录」的方式补齐，不会覆盖现有数据。
-            </p>
-            <div className="flex flex-wrap items-center gap-2">
-              <Button onClick={exportBackup}>导出备份 JSON</Button>
-              <label className="btn-ghost btn-sm cursor-pointer">
-                <input
-                  type="file"
-                  accept="application/json"
-                  className="hidden"
-                  onChange={event => {
-                    const file = event.target.files?.[0];
-                    if (file) void restoreBackup(file);
-                    event.target.value = '';
-                  }}
+              <Field label="AI 整理每次扫描本数" hint="1-500，默认 100；分批扫描，避免单次任务过长">
+                <Input
+                  type="number"
+                  min={1}
+                  max={500}
+                  value={form.ai_audit_batch_size}
+                  onChange={event => setForm({ ...form, ai_audit_batch_size: event.target.value })}
                 />
-                {restoring ? '恢复中…' : '导入备份'}
-              </label>
+              </Field>
             </div>
-          </div>
-        </AdminPanel>
+          </AdminPanel>
+        </div>
+      ) : null}
 
-        <AdminPanel title="通知">
-          <div className="space-y-4">
-            <Field
-              label="任务告警 Webhook"
-              hint="留空关闭；任务僵死或进入死信时，向该地址 POST JSON（type/at/health）"
-            >
-              <Input
-                value={form.alert_webhook_url}
-                onChange={event => setForm({ ...form, alert_webhook_url: event.target.value })}
-                placeholder="https://example.com/hooks/inkseek"
+      {tab === 'interfaces' ? (
+        <div className="grid gap-4 xl:grid-cols-2">
+          <AdminPanel title="搜索">
+            <div className="space-y-4">
+              <Field label="搜索模式">
+                <Select value={form.search_mode} onChange={event => setForm({ ...form, search_mode: event.target.value })}>
+                  <option value="fts">FTS5 2-gram（推荐）</option>
+                  <option value="like">LIKE 模糊匹配</option>
+                </Select>
+              </Field>
+              <p className="text-[11px] leading-relaxed text-ink-300">
+                FTS5 对中文使用双字切分；修改搜索模式后即刻生效。若搜索异常可在任务中心重建索引。
+              </p>
+              <Button
+                variant="ghost"
+                size="sm"
+                onClick={async () => {
+                  await api('/api/admin/search/rebuild', { method: 'POST', body: '{}' });
+                  toast.success('索引重建任务已入队');
+                }}
+              >
+                重建搜索索引
+              </Button>
+            </div>
+          </AdminPanel>
+
+          <AdminPanel title="Open API">
+            <div className="space-y-4">
+              <SwitchRow
+                label="启用 Open API"
+                hint="供 Atlas 等聚合项目读取书目"
+                checked={form.open_api_enabled === 'true'}
+                onChange={checked => setForm({ ...form, open_api_enabled: checked ? 'true' : 'false' })}
               />
-            </Field>
-          </div>
-        </AdminPanel>
-      </div>
+              <Field label="API Key" hint="留空表示公开只读；填写后调用方需带 X-API-Key">
+                <Input value={form.open_api_key} onChange={event => setForm({ ...form, open_api_key: event.target.value })} />
+              </Field>
+              <Field label="限流（次/分钟/IP）" hint="默认 120；填 0 关闭限流">
+                <Input
+                  type="number"
+                  min={0}
+                  max={10000}
+                  value={form.open_api_rate_limit}
+                  onChange={event => setForm({ ...form, open_api_rate_limit: event.target.value })}
+                />
+              </Field>
+              <Field label="CORS 允许来源" hint="逗号分隔，例如 https://atlas.wort.uk">
+                <Input value={form.cors_origins} onChange={event => setForm({ ...form, cors_origins: event.target.value })} />
+              </Field>
+              <p className="text-[11px] text-ink-300">
+                接口：<code>/api/open/v1/search?q=关键词</code>、<code>/api/open/v1/books?updated_since=毫秒</code>，
+                OpenSearch 描述：<code>/opensearch.xml</code>
+              </p>
+            </div>
+          </AdminPanel>
+        </div>
+      ) : null}
 
-      <div className="mt-5 flex justify-end">
-        <Button loading={save.isPending} onClick={() => save.mutate()}>
-          <Save className="h-4 w-4" /> 保存全部设置
-        </Button>
-      </div>
+      {tab === 'maintenance' ? (
+        <div className="grid gap-4 xl:grid-cols-2">
+          <AdminPanel title="备份与恢复">
+            <div className="space-y-4">
+              <p className="text-[11px] leading-relaxed text-ink-300">
+                导出 D1 元数据（书籍、作者、分类、标签、设置）。R2 原文与封面需用对象存储工具另行备份。
+                恢复采用「忽略已存在记录」的方式补齐，不会覆盖现有数据。
+              </p>
+              <div className="flex flex-wrap items-center gap-2">
+                <Button onClick={exportBackup}>导出备份 JSON</Button>
+                <label className="btn-ghost btn-sm cursor-pointer">
+                  <input
+                    type="file"
+                    accept="application/json"
+                    className="hidden"
+                    onChange={event => {
+                      const file = event.target.files?.[0];
+                      if (file) void restoreBackup(file);
+                      event.target.value = '';
+                    }}
+                  />
+                  {restoring ? '恢复中…' : '导入备份'}
+                </label>
+              </div>
+            </div>
+          </AdminPanel>
+
+          <AdminPanel title="通知">
+            <div className="space-y-4">
+              <Field
+                label="任务告警 Webhook"
+                hint="留空关闭；任务僵死或进入死信时，向该地址 POST JSON（type/at/health）"
+              >
+                <Input
+                  value={form.alert_webhook_url}
+                  onChange={event => setForm({ ...form, alert_webhook_url: event.target.value })}
+                  placeholder="https://example.com/hooks/inkseek"
+                />
+              </Field>
+              <p className="text-[11px] leading-relaxed text-ink-300">
+                任务健康检查由定时清理任务触发；僵死任务会按「任务与 AI 整理」中的判定时间回收。
+              </p>
+            </div>
+          </AdminPanel>
+        </div>
+      ) : null}
+
+      <div className="mt-5 flex justify-end">{saveButton}</div>
     </div>
   );
 }

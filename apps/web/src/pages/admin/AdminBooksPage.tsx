@@ -133,7 +133,7 @@ export function AdminBooksPage() {
     <div>
       <AdminPageHeader
         title="书籍管理"
-        description="查看全部书目，按状态筛选，批量发布、隐藏、重跑 AI 或删除。"
+        description="查看全部书目，按状态筛选，批量发布、隐藏、重新补全或删除。"
         actions={
           <Button variant="ghost" size="sm" onClick={() => update('status', 'pending_review')}>
             只看待审核
@@ -176,8 +176,8 @@ export function AdminBooksPage() {
                 [
                   ['publish', '发布'],
                   ['hide', '隐藏'],
-                  ['re-enrich', '重跑 AI'],
-                  ['re-parse', '重解析']
+                  ['re-enrich', '重新补全'],
+                  ['re-parse', '重新解析']
                 ] as const
               ).map(([action, label]) => (
                 <button
@@ -279,7 +279,7 @@ export function AdminBooksPage() {
                           <button
                             type="button"
                             className="btn-icon h-7 w-7"
-                            title="重跑 AI"
+                            title="重新补全元数据"
                             onClick={() => single.mutate({ id: book.id, action: 're-enrich' })}
                           >
                             <RefreshCw className="h-3 w-3" />

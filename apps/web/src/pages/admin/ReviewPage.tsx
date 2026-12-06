@@ -256,8 +256,8 @@ export function ReviewPage() {
                     <Link to={`/admin/books/${book.id}`} className="btn-ghost btn-sm">
                       <Pencil className="h-3.5 w-3.5" /> 编辑
                     </Link>
-                    <Button variant="ghost" size="sm" onClick={() => reenrich.mutate(book.id)}>
-                      <RefreshCw className="h-3.5 w-3.5" /> 重跑 AI
+                    <Button variant="ghost" size="sm" onClick={() => reenrich.mutate(book.id)} title="基于现有章节重新抓取与补全元数据">
+                      <RefreshCw className="h-3.5 w-3.5" /> 重新补全
                     </Button>
                     <Link to={`/book/${book.id}`} target="_blank" className="btn-ghost btn-sm">
                       预览

@@ -37,6 +37,19 @@ export function parseTagVocabulary(value?: string | null): string[] {
   return unique.length ? unique : [...AI_TAG_VOCABULARY];
 }
 
+/**
+ * AI 提示词默认值。前后端共用：后台设置直接展示默认提示词，API 在设置为空时回落到同一份文本。
+ * 作者等信息允许来自正文开头的明确内容，但只在明确写出时采用，避免 AI 猜测编造。
+ */
+export const DEFAULT_FILENAME_PROMPT =
+  '你是中文小说元数据整理助手。只输出严格 JSON，不要输出解释。文件名一定包含书名，title 必须以文件名中的书名为准。作者、分类、标签等信息可以来自文件名，也可以来自正文开头中明确写出的内容；只有在文件名或正文开头明确写出时才填写，都没有明确写出时对应字段必须留空，禁止猜测、推断或编造。分类只能从给定列表中选择。';
+
+export const DEFAULT_CLASSIFY_PROMPT =
+  '你是中文小说编辑。只输出严格 JSON。简介必须基于给出的信息概括，不要编造具体情节、结局或人物关系。标签只能从给定列表中选择。';
+
+export const DEFAULT_OPENING_PROMPT =
+  '你是中文小说信息识别助手。只输出严格 JSON，不要输出解释。protagonist 取正文开头中最主要的主角姓名，无法确定留空，不要猜测。';
+
 export type FileFormat = 'txt' | 'epub' | 'other';
 
 export interface BookSummary {

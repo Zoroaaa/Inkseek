@@ -1,4 +1,9 @@
-import { parseTagVocabulary } from '@inkseek/shared';
+import {
+  DEFAULT_CLASSIFY_PROMPT,
+  DEFAULT_FILENAME_PROMPT,
+  DEFAULT_OPENING_PROMPT,
+  parseTagVocabulary
+} from '@inkseek/shared';
 import type { Env } from '../types';
 import { getSettings, type SettingsMap } from '../repositories/settings';
 import { recordEnrichment } from '../repositories/enrichment';
@@ -71,15 +76,6 @@ export interface AiTestResult {
 const DEFAULT_MODEL = '@cf/qwen/qwen3.8-27b';
 const DEFAULT_EXTERNAL_BASE = 'https://api.deepseek.com';
 const DEFAULT_EXTERNAL_MODEL = 'deepseek-chat';
-
-export const DEFAULT_FILENAME_PROMPT =
-  '你是中文小说元数据整理助手。只输出严格 JSON，不要输出解释。无法判断的作者留空，不要编造。分类只能从给定列表中选择。';
-
-export const DEFAULT_CLASSIFY_PROMPT =
-  '你是中文小说编辑。只输出严格 JSON。简介必须基于给出的信息概括，不要编造具体情节、结局或人物关系。标签只能从给定列表中选择。';
-
-export const DEFAULT_OPENING_PROMPT =
-  '你是中文小说信息识别助手。只输出严格 JSON，不要输出解释。protagonist 取正文中最主要的主角姓名，无法确定留空。';
 
 function settingTemperature(settings: SettingsMap): number {
   const value = Number(settings.ai_temperature);
@@ -404,12 +400,12 @@ export async function parseFilenameWithAi(
       content: `文件名：${input.filename}
 可选分类：${input.categories.join('、')}
 可选标签：${allowedTags.join('、')}
-正文片段（可能含书名/作者/简介）：
+正文开头（可能明确写出书名、作者、简介、分类等信息；只采用明确出现的内容，不要猜测）：
 ${input.sample.slice(0, 2400)}
 
 请输出 JSON：
 {"title":"书名","author":"作者或空字符串","aliases":["别名"],"category":"分类","tags":["标签"],"edition":"版本说明或空字符串","serialStatus":"completed|ongoing|unknown","confidence":0.0}
-要求：title 必填；confidence 表示你对书名与作者判断的综合置信度。
+要求：title 必填，以文件名中的书名为准；author、分类、标签等字段只在文件名或正文开头明确写出时填写，没有明确写出就留空，禁止猜测或编造；confidence 表示你对识别结果的置信度。
 edition 只在文件名/正文明确出现版本标记时填写，统一为：精校版、未删减版、修订版、典藏版、插图版、彩图版、完整版；没有则空字符串，不要猜测。`
     }
   ];
@@ -444,7 +440,7 @@ edition 只在文件名/正文明确出现版本标记时填写，统一为：�
 
 /**
  * 文件名没有作者时，从正文开头识别主角名，用于百科词条校验。
- * 作者仍由文件名识别负责，这里不重复识别。
+ * 作者已由基础信息识别在明确写出时才提取，这里不重复识别。
  */
 export async function identifyProtagonistWithAi(
   env: Env,

@@ -8,6 +8,7 @@ import {
   FolderInput,
   Gauge,
   History,
+  LifeBuoy,
   ListChecks,
   LogOut,
   SearchCheck,
@@ -33,6 +34,7 @@ const LINKS = [
   { to: '/admin/jobs', label: '任务', icon: History },
   { to: '/admin/ai-audit', label: 'AI 整理', icon: Sparkles },
   { to: '/admin/settings', label: '设置', icon: Settings },
+  { to: '/admin/help', label: '帮助中心', icon: LifeBuoy },
   { to: '/admin/audit', label: '审计', icon: SearchCheck }
 ];
 

@@ -9,6 +9,7 @@ import {
   EyeOff,
   GitMerge,
   ImagePlus,
+  Info,
   RefreshCw,
   Save,
   Sparkles,
@@ -55,12 +56,43 @@ const LOCK_LABELS: Record<string, string> = {
   completed_at: '完结时间'
 };
 
+type BookAction = 're-enrich' | 're-parse';
+
+const ACTION_INFO: Record<
+  BookAction,
+  { title: string; confirm: string; summary: string; points: string[] }
+> = {
+  're-enrich': {
+    title: '重新补全元数据',
+    confirm: '开始补全',
+    summary: '基于「已解析的章节」重新跑一遍元数据流程，不重新读取原始文件。',
+    points: [
+      '会重新执行：基础信息识别（书名 / 作者 / 别名 / 版本）、无作者时的主角名识别、可信源抓取与百科校验、封面候选下载、AI 分类 / 简介 / 标签 / 连载状态。',
+      '会重新计算置信度，并按当前阈值决定自动发布还是进入待审核；已发布或已隐藏的书籍保留原状态。',
+      '不会重新切分章节；手动修改并锁定的字段不会被覆盖。',
+      '适用场景：作者 / 简介 / 分类 / 标签 / 封面不准，或想重新抓一次可信源。'
+    ]
+  },
+  're-parse': {
+    title: '重新解析原文',
+    confirm: '开始解析',
+    summary: '删除现有章节目录与分块，从存储中的原始文件重新解码、识别编码并切分章节。',
+    points: [
+      '会重新执行：读取 R2 原始文件 → 识别编码 → 切分章节 → 重写章节目录与分块 → 自动再跑一次元数据补全。',
+      '章节数、字数、章节正文都会以本次解析结果为准；随后补全流程同样会遵守字段锁定。',
+      '耗时明显长于「重新补全元数据」，大文件会走分片流式解析。',
+      '适用场景：章节错乱、缺章、目录不对，或解析任务中断导致书籍卡在「解析中」「已导入」。'
+    ]
+  }
+};
+
 export function AdminBookEditPage() {
   const { id = '' } = useParams();
   const navigate = useNavigate();
   const queryClient = useQueryClient();
   const coverInput = useRef<HTMLInputElement>(null);
   const [confirmDelete, setConfirmDelete] = useState(false);
+  const [confirmAction, setConfirmAction] = useState<BookAction | null>(null);
   const [mergeOpen, setMergeOpen] = useState(false);
   const [mergeKeyword, setMergeKeyword] = useState('');
   const [mergeTargetId, setMergeTargetId] = useState('');
@@ -150,8 +182,15 @@ export function AdminBookEditPage() {
 
   const action = useMutation({
     mutationFn: (name: string) => postJson(`/api/admin/books/${id}/${name}`),
-    onSuccess: async () => {
-      toast.success('操作已提交');
+    onSuccess: async (_data, name) => {
+      const message =
+        name === 're-enrich'
+          ? '重新补全任务已入队'
+          : name === 're-parse'
+            ? '重新解析任务已入队，完成后会自动补全元数据'
+            : '操作已提交';
+      toast.success(message);
+      setConfirmAction(null);
       await refresh();
     },
     onError: error => toast.error(error instanceof Error ? error.message : '操作失败')
@@ -218,11 +257,11 @@ export function AdminBookEditPage() {
                 <Eye className="h-3.5 w-3.5" /> 发布
               </Button>
             )}
-            <Button variant="ghost" size="sm" onClick={() => action.mutate('re-enrich')}>
-              <Sparkles className="h-3.5 w-3.5" /> 重跑 AI
+            <Button variant="ghost" size="sm" onClick={() => setConfirmAction('re-enrich')} title="基于现有章节重新识别与抓取元数据，不重新切章">
+              <Sparkles className="h-3.5 w-3.5" /> 重新补全元数据
             </Button>
-            <Button variant="ghost" size="sm" onClick={() => action.mutate('re-parse')}>
-              <RefreshCw className="h-3.5 w-3.5" /> 重解析
+            <Button variant="ghost" size="sm" onClick={() => setConfirmAction('re-parse')} title="从原始文件重新切分章节，完成后自动补全">
+              <RefreshCw className="h-3.5 w-3.5" /> 重新解析原文
             </Button>
           </>
         }
@@ -230,7 +269,7 @@ export function AdminBookEditPage() {
 
       <div className="grid gap-4 lg:grid-cols-[1.2fr_0.8fr]">
         <div className="space-y-4">
-          <AdminPanel title="元数据" description="手动修改的字段会被锁定，重跑 AI 时不会被覆盖。">
+          <AdminPanel title="元数据" description="手动修改的字段会被锁定，重新补全或重新解析时不会被覆盖。">
             <div className="grid gap-4 sm:grid-cols-2">
               <Field label="书名" className="sm:col-span-2">
                 <Input value={form.title} onChange={event => setForm({ ...form, title: event.target.value })} />
@@ -445,6 +484,49 @@ export function AdminBookEditPage() {
         <p className="text-sm leading-relaxed text-ink-500">
           确定删除《{data.title}》？原始文件、章节与封面都会被删除。
         </p>
+      </Modal>
+
+      <Modal
+        open={confirmAction !== null}
+        onOpenChange={open => {
+          if (!open) setConfirmAction(null);
+        }}
+        title={confirmAction ? ACTION_INFO[confirmAction].title : '处理书籍'}
+        description="任务会在后台队列中执行，可在任务中心查看进度与结果。"
+        footer={
+          <>
+            <Button variant="ghost" size="sm" onClick={() => setConfirmAction(null)}>
+              取消
+            </Button>
+            <Button
+              size="sm"
+              loading={action.isPending}
+              onClick={() => {
+                if (confirmAction) action.mutate(confirmAction);
+              }}
+            >
+              {confirmAction ? ACTION_INFO[confirmAction].confirm : '确认'}
+            </Button>
+          </>
+        }
+      >
+        {confirmAction ? (
+          <div className="space-y-3">
+            <p className="text-sm leading-relaxed text-ink-700">{ACTION_INFO[confirmAction].summary}</p>
+            <ul className="space-y-2 rounded-xl border border-ink-900/10 bg-white/45 p-4 text-xs leading-relaxed text-ink-500">
+              {ACTION_INFO[confirmAction].points.map(point => (
+                <li key={point} className="flex gap-2">
+                  <span className="mt-1.5 h-1 w-1 shrink-0 rounded-full bg-vermilion" />
+                  <span>{point}</span>
+                </li>
+              ))}
+            </ul>
+            <p className="flex items-start gap-1.5 text-[11px] text-ink-300">
+              <Info className="mt-0.5 h-3.5 w-3.5 shrink-0" />
+              不确定选哪个时：只改元数据选「重新补全元数据」；章节正文或目录有问题才需要「重新解析原文」。
+            </p>
+          </div>
+        ) : null}
       </Modal>
 
       <Modal

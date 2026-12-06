@@ -54,6 +54,7 @@ const AuditPage = lazy(() => import('./pages/admin/AuditPage').then(module => ({
 const AiAuditPage = lazy(() =>
   import('./pages/admin/AiAuditPage').then(module => ({ default: module.AiAuditPage }))
 );
+const HelpPage = lazy(() => import('./pages/admin/HelpPage').then(module => ({ default: module.HelpPage })));
 
 function Standalone({ children }: { children: ReactNode }) {
   return (
@@ -122,6 +123,7 @@ const router = createBrowserRouter([
       { path: 'jobs', element: <JobsPage /> },
       { path: 'ai-audit', element: <AiAuditPage /> },
       { path: 'settings', element: <SettingsPage /> },
+      { path: 'help', element: <HelpPage /> },
       { path: 'audit', element: <AuditPage /> }
     ]
   }

@@ -721,6 +721,7 @@ adminRoutes.put('/settings', async c => {
     'ai_classify_model',
     'ai_filename_prompt',
     'ai_classify_prompt',
+    'ai_opening_prompt',
     'metadata_providers',
     'search_mode',
     'open_api_enabled',
