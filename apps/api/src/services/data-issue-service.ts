@@ -3,6 +3,7 @@ import type { Env } from '../types';
 import { coverUrl } from '../repositories/books';
 import { authorSimilarity } from '../providers/metadata/types';
 import { collapseCjkSpaces } from '@inkseek/shared';
+import { enqueueJob } from './jobs';
 
 export type DataIssueSeverity = 'error' | 'warning';
 
@@ -106,10 +107,10 @@ async function scanMissingCovers(env: Env, page: number, pageSize: number): Prom
   return {
     items: rows.results.map(row => {
       const locks = safeJsonParse<string[]>(row.field_locks || '[]', []);
-      const base = row.cover_key ? '当前只有系统生成的占位封面' : '当前没有封面，使用默认占位图';
+      const base = row.cover_key ? '当前只有旧的占位封面' : '当前没有真实封面';
       const detail = locks.includes('cover')
         ? `${base}；封面字段已锁定，请先在书籍编辑页解锁封面再重跑`
-        : `${base}；重跑补全会重新抓取可信源封面`;
+        : `${base}；重跑补全会重新抓取真实封面，获取后自动替换`;
       return toItem(row, 'missing_cover', detail);
     }),
     total: count?.count ?? 0
@@ -222,7 +223,7 @@ const RULES: DataIssueRule[] = [
     id: 'missing_cover',
     label: '没有封面',
     description:
-      '当前没有封面，或只有补全阶段生成的占位封面。批量重跑补全会重新抓取可信源封面；封面字段已锁定的书需要先解锁。',
+      '当前没有真实封面，或仍在使用旧的占位封面。一键重跑会重新抓取可信源封面，获取后自动替换；封面字段已锁定的书需要先解锁。',
     severity: 'warning',
     action: 're-enrich',
     scan: scanMissingCovers
@@ -270,6 +271,64 @@ const RULES: DataIssueRule[] = [
       scanStuckBooks(env, 'imported', 'book_stuck_imported', '解析任务可能已中断', page, pageSize)
   }
 ];
+
+const RERUN_CHUNK_SIZE = 100;
+/** 单次一键重跑最多收集这么多本，避免一次请求扫描与入队过多。 */
+const MAX_RERUN_BOOKS = 10_000;
+
+async function collectRuleBookIds(
+  env: Env,
+  rule: DataIssueRule,
+  max: number
+): Promise<{ ids: string[]; total: number }> {
+  // 规则自身负责分页；先用大页一次取回，超过上限时再翻页。
+  const pageSize = 5000;
+  const first = await rule.scan(env, 1, pageSize);
+  const ids = first.items.map(item => item.bookId);
+  let total = first.total;
+
+  for (let page = 2; ids.length < total && ids.length < max; page += 1) {
+    const next = await rule.scan(env, page, pageSize);
+    if (!next.items.length) break;
+    total = Math.max(total, next.total);
+    ids.push(...next.items.map(item => item.bookId));
+  }
+
+  return { ids: [...new Set(ids)].slice(0, max), total };
+}
+
+export interface DataIssueRerunResult {
+  rule: string;
+  action: 're-enrich' | 're-parse';
+  total: number;
+  queued: number;
+  jobs: number;
+  remaining: number;
+}
+
+/** 一键重跑当前规则：按分片创建 data_issue_rerun 任务，避免在请求里逐本入队。 */
+export async function enqueueDataIssueRerun(env: Env, ruleId?: string): Promise<DataIssueRerunResult> {
+  const rule = RULES.find(item => item.id === ruleId) || RULES[0]!;
+  const { ids, total } = await collectRuleBookIds(env, rule, MAX_RERUN_BOOKS);
+
+  let jobs = 0;
+  for (let index = 0; index < ids.length; index += RERUN_CHUNK_SIZE) {
+    const chunk = ids.slice(index, index + RERUN_CHUNK_SIZE);
+    await enqueueJob(env, 'data_issue_rerun', {
+      options: { ids: chunk, action: rule.action }
+    });
+    jobs += 1;
+  }
+
+  return {
+    rule: rule.id,
+    action: rule.action,
+    total,
+    queued: ids.length,
+    jobs,
+    remaining: Math.max(0, total - ids.length)
+  };
+}
 
 export async function scanDataIssues(
   env: Env,

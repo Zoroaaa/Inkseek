@@ -1,5 +1,6 @@
 import { useEffect, useState, type ReactNode } from 'react';
 import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query';
+import { useSearchParams } from 'react-router-dom';
 import {
   DatabaseBackup,
   Globe2,
@@ -154,7 +155,16 @@ function SwitchRow({
 
 export function SettingsPage() {
   const queryClient = useQueryClient();
-  const [tab, setTab] = useState<TabId>('site');
+  const [params, setParams] = useSearchParams();
+  const rawTab = params.get('tab');
+  const tab: TabId = TABS.some(item => item.id === rawTab) ? (rawTab as TabId) : 'site';
+
+  function changeTab(next: TabId) {
+    const nextParams = new URLSearchParams(params);
+    nextParams.set('tab', next);
+    setParams(nextParams, { replace: true });
+  }
+
   const settings = useQuery({
     queryKey: ['admin', 'settings'],
     queryFn: () => api<SettingsMap>('/api/admin/settings')
@@ -416,7 +426,7 @@ export function SettingsPage() {
               type="button"
               role="tab"
               aria-selected={tab === item.id}
-              onClick={() => setTab(item.id)}
+              onClick={() => changeTab(item.id)}
               className={cn(
                 'flex items-center gap-1.5 rounded-xl px-3.5 py-2 text-xs font-medium transition',
                 tab === item.id

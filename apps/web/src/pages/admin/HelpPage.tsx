@@ -1,7 +1,10 @@
-import { useState } from 'react';
 import { BookOpen, LifeBuoy, ListOrdered, Sparkles } from 'lucide-react';
+import { useSearchParams } from 'react-router-dom';
 import { AdminPageHeader, AdminPanel } from '../../components/admin/AdminPage';
 import { cn } from '../../lib/cn';
+
+const TAB_IDS = ['flow', 'glossary', 'lifecycle'] as const;
+type TabId = (typeof TAB_IDS)[number];
 
 interface GlossaryGroup {
   title: string;
@@ -156,7 +159,7 @@ const GLOSSARY: GlossaryGroup[] = [
       },
       {
         term: '问题数据',
-        desc: '按规则集中扫描可疑数据，例如百科 logo 封面、没有封面（完全缺失或只有占位图）、百科作者不符、百科作者未校验、书名含空格、补全卡住、解析卡住。支持勾选后批量重跑补全或解析；没有封面会重新抓取可信源封面，封面字段锁定时需先解锁；书名含空格重跑补全后会规范书名并重新整理存储文件名。'
+        desc: '按规则集中扫描可疑数据，例如百科 logo 封面、没有封面（完全缺失或只有旧版占位图）、百科作者不符、百科作者未校验、书名含空格、补全卡住、解析卡住。支持勾选后批量重跑，也可以「一键重跑本类」把当前类别全部加入队列；没有封面会重新抓取真实封面并自动替换旧占位，封面字段锁定时需先解锁；书名含空格重跑补全后会规范书名并重新整理存储文件名。'
       },
       {
         term: '合并',
@@ -164,7 +167,7 @@ const GLOSSARY: GlossaryGroup[] = [
       },
       {
         term: '封面候选 / 兜底封面',
-        desc: '可信源返回的封面会下载到公开桶并进入候选列表，按来源置信度选择。起点优先 600px，失败回退 180px；百度百科从移动版相册 coverPic 提取竖版图。所有来源都没有封面时，生成一张 SVG 兜底封面。'
+        desc: '可信源返回的封面会下载到公开桶并进入候选列表，按来源置信度选择。起点优先 600px，失败回退 180px；百度百科从移动版相册 coverPic 提取竖版图。所有来源都没有封面时，生成一张 SVG 兜底封面；后续重跑获取到真实封面会自动替换占位封面。'
       },
       {
         term: '存储整理',
@@ -201,7 +204,7 @@ const GLOSSARY: GlossaryGroup[] = [
       },
       {
         term: '解析 / 补全 / 索引 / 存储扫描',
-        desc: '解析负责原文切章；补全负责元数据与封面；索引负责搜索与 Open API 数据；存储扫描负责从 S3 兼容存储发现新文件；AI 整理合并与归档清理分别负责批量合并重复书、清理归档书籍的 R2 文件。它们都在同一个任务队列中执行，任务中心会显示中文类型名。'
+        desc: '解析负责原文切章；补全负责元数据与封面；索引负责搜索与 Open API 数据；存储扫描负责从 S3 兼容存储发现新文件；问题数据重跑负责把当前规则命中的书分片入队；AI 整理合并与归档清理分别负责批量合并重复书、清理归档书籍的 R2 文件。它们都在同一个任务队列中执行，任务中心会显示中文类型名。'
       }
     ]
   }
@@ -277,7 +280,7 @@ const LIFECYCLE: LifecycleStep[] = [
   {
     title: '封面候选与兜底封面',
     detail:
-      '可信源返回的封面会下载到公开桶并进入候选列表，同一来源 URL 不会重复抓取；后台可以预览和切换。所有来源都没有封面时，生成一张 SVG 兜底封面。',
+      '可信源返回的封面会下载到公开桶并进入候选列表，同一来源 URL 不会重复抓取；后台可以预览和切换。所有来源都没有封面时，生成一张 SVG 兜底封面；后续重跑获取到真实封面会自动替换占位封面。',
     result: '书籍始终有封面可用，且保留候选可切换。'
   },
   {
@@ -307,7 +310,16 @@ const LIFECYCLE: LifecycleStep[] = [
 ];
 
 export function HelpPage() {
-  const [tab, setTab] = useState<'flow' | 'glossary' | 'lifecycle'>('flow');
+  const [params, setParams] = useSearchParams();
+  const rawTab = params.get('tab');
+  const tab: TabId = TAB_IDS.includes(rawTab as TabId) ? (rawTab as TabId) : 'flow';
+
+  function changeTab(next: TabId) {
+    const nextParams = new URLSearchParams(params);
+    nextParams.set('tab', next);
+    setParams(nextParams, { replace: true });
+  }
+
   const tabs = [
     { id: 'flow' as const, label: '识别流程速查', icon: Sparkles },
     { id: 'glossary' as const, label: '名词与动作', icon: LifeBuoy },
@@ -330,7 +342,7 @@ export function HelpPage() {
               type="button"
               role="tab"
               aria-selected={tab === item.id}
-              onClick={() => setTab(item.id)}
+              onClick={() => changeTab(item.id)}
               className={cn(
                 'flex items-center gap-1.5 rounded-xl px-3.5 py-2 text-xs font-medium transition',
                 tab === item.id

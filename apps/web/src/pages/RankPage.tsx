@@ -1,6 +1,5 @@
-import { useState } from 'react';
 import { useQuery } from '@tanstack/react-query';
-import { Link } from 'react-router-dom';
+import { Link, useSearchParams } from 'react-router-dom';
 import { Flame, Sparkles } from 'lucide-react';
 import type { BookSummary } from '@inkseek/shared';
 import { formatNumber } from '@inkseek/shared';
@@ -11,7 +10,15 @@ import { cn } from '../lib/cn';
 const FALLBACK = '/fallback-cover.svg';
 
 export function RankPage() {
-  const [type, setType] = useState<'hot' | 'new'>('hot');
+  const [params, setParams] = useSearchParams();
+  const type = params.get('type') === 'new' ? 'new' : 'hot';
+
+  function changeType(next: 'hot' | 'new') {
+    const nextParams = new URLSearchParams(params);
+    nextParams.set('type', next);
+    setParams(nextParams, { replace: true });
+  }
+
   const { data, isLoading, error, refetch } = useQuery({
     queryKey: ['rank', type],
     queryFn: () => api<BookSummary[]>(`/api/rank?type=${type}`)
@@ -33,7 +40,7 @@ export function RankPage() {
             <button
               key={item.value}
               type="button"
-              onClick={() => setType(item.value as 'hot' | 'new')}
+              onClick={() => changeType(item.value as 'hot' | 'new')}
               className={cn(
                 'flex items-center gap-2 rounded-full px-4 py-2 text-sm transition',
                 type === item.value ? 'bg-ink-900 text-paper' : 'text-ink-500 hover:text-ink-900'

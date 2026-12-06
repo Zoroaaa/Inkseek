@@ -44,7 +44,8 @@ const JOB_TYPE_LABELS: Record<string, string> = {
   ai_audit_merge: 'AI 整理合并',
   storage_cleanup: '归档清理',
   storage_inventory: '存储扫描',
-  storage_orphan_cleanup: '孤儿清理'
+  storage_orphan_cleanup: '孤儿清理',
+  data_issue_rerun: '问题数据重跑'
 };
 
 const JOB_STATUS_LABELS: Record<string, string> = {

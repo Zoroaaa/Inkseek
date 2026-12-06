@@ -15,6 +15,7 @@ import {
   processStorageOrphanCleanupJob
 } from '../services/storage-inventory-service';
 import { isAuditGroup, processAuditJob, processAuditGroupMerge } from '../services/ai-audit-service';
+import { runBatchAction } from '../services/publish-service';
 
 const DAY = 24 * 60 * 60 * 1000;
 /** 单个任务最多执行 12 分钟，早于 Queue 消费者 15 分钟墙钟限制，让状态能正常回写。 */
@@ -192,6 +193,14 @@ async function execute(env: Env, message: JobMessage): Promise<void> {
       await processAuditGroupMerge(env, group);
       return;
     }
+    case 'data_issue_rerun': {
+      const rawIds = message.options?.ids;
+      const ids = Array.isArray(rawIds) ? rawIds.filter((id): id is string => typeof id === 'string') : [];
+      if (!ids.length) throw new Error('data_issue_rerun 缺少 ids');
+      const action = message.options?.action === 're-parse' ? 're-parse' : 're-enrich';
+      await runBatchAction(env, ids, action);
+      return;
+    }
     default:
       throw new Error(`未知任务类型 ${String(message.type)}`);
   }
@@ -209,7 +218,8 @@ const PARALLEL: Partial<Record<JobType, number>> = {
   ai_audit_merge: 1,
   storage_cleanup: 1,
   storage_inventory: 1,
-  storage_orphan_cleanup: 1
+  storage_orphan_cleanup: 1,
+  data_issue_rerun: 1
 };
 
 async function processOne(env: Env, message: { body: JobMessage; ack: () => void; retry: (options?: { delaySeconds?: number }) => void }): Promise<void> {

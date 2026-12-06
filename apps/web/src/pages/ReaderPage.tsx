@@ -1,5 +1,5 @@
 import { useEffect, useMemo, useState } from 'react';
-import { Link, useNavigate, useParams } from 'react-router-dom';
+import { useNavigate, useParams } from 'react-router-dom';
 import { keepPreviousData, useQuery } from '@tanstack/react-query';
 import {
   ArrowLeft,
@@ -145,9 +145,18 @@ export function ReaderPage() {
       <div className="border-b border-ink-900/10 bg-inherit backdrop-blur">
         <div className="container-page flex flex-wrap items-center justify-between gap-3 py-3">
           <div className="flex min-w-0 items-center gap-2">
-            <Link to={`/book/${book.id}`} className="btn-icon h-8 w-8" aria-label="返回书籍">
+            <button
+              type="button"
+              className="btn-icon h-8 w-8"
+              aria-label="返回"
+              onClick={() => {
+                const idx = Number((window.history.state as { idx?: number } | null)?.idx ?? 0);
+                if (idx > 0) navigate(-1);
+                else navigate(`/book/${book.id}`);
+              }}
+            >
               <ChevronLeft className="h-4 w-4" />
-            </Link>
+            </button>
             <div className="min-w-0">
               <p className="line-clamp-1 text-xs text-ink-300">{book.title}</p>
               <p className="line-clamp-1 text-sm font-semibold">{data.title}</p>

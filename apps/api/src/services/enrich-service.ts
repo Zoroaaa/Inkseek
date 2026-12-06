@@ -158,7 +158,10 @@ export async function processEnrichJob(
     coverKey = '';
     coverSource = '';
   }
-  let bestCoverScore = coverSource === 'epub' ? 0.95 : coverKey ? 0.7 : 0;
+  // 占位封面只作为兜底：真实封面下载成功时必须能覆盖它。
+  const generatedCoverKey =
+    coverSource === 'generated' || /\/generated\.svg$/i.test(coverKey) ? coverKey : '';
+  let bestCoverScore = coverSource === 'epub' ? 0.95 : generatedCoverKey ? 0 : coverKey ? 0.7 : 0;
   const metadata = (() => {
     try {
       return JSON.parse(book.metadata) as Record<string, unknown>;

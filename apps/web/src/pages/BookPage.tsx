@@ -30,6 +30,26 @@ export function BookPage() {
   const [chapterPage, setChapterPage] = useState(1);
   const catalogRef = useRef<HTMLElement>(null);
 
+  function goBack() {
+    const idx = Number((window.history.state as { idx?: number } | null)?.idx ?? 0);
+    if (idx > 0) {
+      navigate(-1);
+      return;
+    }
+    try {
+      if (document.referrer) {
+        const referrer = new URL(document.referrer);
+        if (referrer.origin === window.location.origin) {
+          navigate(`${referrer.pathname}${referrer.search}`);
+          return;
+        }
+      }
+    } catch {
+      // 非法 referrer 时回退到搜索页
+    }
+    navigate('/search');
+  }
+
   const { data, isLoading, error, refetch } = useQuery({
     queryKey: ['book', id],
     queryFn: () => api<BookDetail>(`/api/books/${id}`),
@@ -80,9 +100,13 @@ export function BookPage() {
 
   return (
     <div className="container-page py-10">
-      <Link to="/search" className="mb-8 inline-flex items-center gap-2 text-xs text-ink-300 hover:text-ink-900">
-        <ArrowLeft className="h-3.5 w-3.5" /> 返回搜索
-      </Link>
+      <button
+        type="button"
+        onClick={goBack}
+        className="mb-8 inline-flex items-center gap-2 text-xs text-ink-300 hover:text-ink-900"
+      >
+        <ArrowLeft className="h-3.5 w-3.5" /> 返回
+      </button>
 
       <div className="grid gap-10 lg:grid-cols-[280px_1fr]">
         <div>

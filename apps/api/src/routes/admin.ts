@@ -78,7 +78,7 @@ import {
 import { testAiConnection } from '../providers/ai';
 import { exportBackup, restoreBackup } from '../services/backup-service';
 import { autoEnrichStatus, runAutoEnrich } from '../services/auto-enrich-service';
-import { scanDataIssues } from '../services/data-issue-service';
+import { enqueueDataIssueRerun, scanDataIssues } from '../services/data-issue-service';
 import {
   createAuditRun,
   enqueueAuditGroupMerge,
@@ -683,6 +683,25 @@ adminRoutes.post('/ai-audit/groups/:group/merge', async c => {
 adminRoutes.get('/health', async c => {
   const staleBefore = await staleBeforeNow(c.env);
   return ok(c, await jobHealth(c.env.DB, staleBefore));
+});
+
+adminRoutes.post('/data-issues/rerun', async c => {
+  const body = (await c.req.json().catch(() => ({}))) as { rule?: string };
+  const result = await enqueueDataIssueRerun(c.env, body.rule);
+  await logAudit(c.env.DB, {
+    actorId: actor(c),
+    action: 'data_issue.rerun',
+    targetType: 'data_issue',
+    detail: {
+      rule: result.rule,
+      action: result.action,
+      total: result.total,
+      queued: result.queued,
+      jobs: result.jobs,
+      remaining: result.remaining
+    }
+  });
+  return ok(c, result);
 });
 
 adminRoutes.get('/data-issues', async c => {

@@ -87,7 +87,7 @@ integrations/atlas/  Atlas 聚合搜索接入资料
 - AI 整理/查重：`ai_audit_runs` / `ai_audit_findings` 保存审计结果；先按规则分组，规则不确定时再调用 AI；合并只归档源书，不转移原始文件，AI 结论需人工确认后执行。
 - 自动补全：cron 每 15 分钟检查一次，按后台配置的间隔与批量取「已解析但从未补全」的书；调度前先写 `auto_enrich_last_run` 占位，保证多实例幂等。
 - 导入批次：`import_batches` 聚合一次上传；批次发布、归档与重试失败必须保持导入记录和书籍状态一致，不能绕过章节数校验。
-- 数据问题：规则注册表在 `apps/api/src/services/data-issue-service.ts`，新规则必须提供 `id/label/description/severity/action/scan`，前端会自动出现标签页；批量重跑复用 `/api/admin/books/batch`，不新增独立重跑接口。
+- 数据问题：规则注册表在 `apps/api/src/services/data-issue-service.ts`，新规则必须提供 `id/label/description/severity/action/scan`，前端会自动出现标签页；单条/选中重跑复用 `/api/admin/books/batch`，整类「一键重跑」通过 `data_issue_rerun` 任务按 100 本分片入队，不要在请求内逐本入队。
 - Open API：`/api/open/v1` 支持可选 API Key、CORS 白名单与按 IP 的分钟级限流（`open_api_rate_limits`）；下载链接仅在 `download_enabled` 打开时返回。
 - SEO 与媒体：`/book/:id`、`/read/:id/:chapter` 由 Worker 注入 meta 与 JSON-LD；`/media/*` 只暴露公开桶 `covers/` 前缀并设置一年 immutable 缓存，私有原文不得通过媒体路由访问。
 - 备份：`backup/export` 只导出白名单设置与元数据表，密钥类字段不落盘；恢复有最大书籍数限制。
@@ -98,7 +98,7 @@ integrations/atlas/  Atlas 聚合搜索接入资料
 - 单任务最长执行 12 分钟；`wrangler.jsonc` 中 CPU 上限为 120 秒。长任务需要心跳续租与主动超时。
 - Queue 消费者 `max_batch_size` 固定为 1。不要为了吞吐把单批任务数调大，否则多个重任务会共享同一次调用的 CPU 配额并被平台中断。
 - 大 TXT 解析必须走分片流式路径（默认 ≤20MB 整本解析，>20MB 按 15MB 分片），切片阈值与大小都是后台可配置项。禁止改回整书加载、生成巨型章节数组的旧实现。
-- 任务类型包含 parse/enrich/index/s3_scan/organize/ai_audit/ai_audit_merge/storage_cleanup/storage_inventory/storage_orphan_cleanup/cleanup；新增任务类型必须同步 `JobType`、consumer switch、任务中心中文名与帮助中心。
+- 任务类型包含 parse/enrich/index/s3_scan/organize/ai_audit/ai_audit_merge/storage_cleanup/storage_inventory/storage_orphan_cleanup/data_issue_rerun/cleanup；新增任务类型必须同步 `JobType`、consumer switch、任务中心中文名与帮助中心。
 - cron：`17 */6 * * *` 清理过期会话、日志与限流记录，`*/15 * * * *` 回收僵死任务并调度定时补全；新增 cron 必须幂等、可重入。
 - 任务最终失败时必须主动释放书籍状态，避免书籍长期停在「解析中」「整理中」。
 
@@ -111,7 +111,7 @@ integrations/atlas/  Atlas 聚合搜索接入资料
 - 百科数据必须严格校验：书名相似度、小说类词条、作者一致性或缺作者时的主角名旁证。无法确认时宁可不采纳，错误数据比没有数据更严重。
 - 百科封面从移动版 `__NEXT_DATA__` 的相册 `coverPic` 提取，并只接受竖版图片；`og:image` 是站点 logo，不能作为书籍封面。
 - 可信源标签采用覆盖模式，不受 AI 标签清单限制；AI 生成标签只能从后台「AI 标签清单」中选择，两者不混合。
-- 封面候选按来源置信度选择，同一来源 URL 不重复写入；所有来源都没有封面时生成 SVG 兜底封面。
+- 封面候选按来源置信度选择，同一来源 URL 不重复写入；所有来源都没有封面时生成 SVG 兜底封面，重跑获取到真实封面后必须自动替换占位封面。
 - 可信源直连失败时可通过 `BROWSER` 绑定回退无头浏览器渲染；浏览器并发由后台设置控制，禁止无上限并发。
 - 已锁定字段（书名、作者、简介、分类、标签、封面、连载状态、首发/完结时间）在重新补全、重新解析和可信源写入时都必须跳过。
 
@@ -139,6 +139,8 @@ integrations/atlas/  Atlas 聚合搜索接入资料
 - 目录抽屉等浮层优先复用 Radix Dialog 封装的 `Drawer` / `Modal`，不要手写缺少焦点陷阱与 Esc 关闭的面板。
 - 阅读页 `/read/:id/:chapter` 使用独立布局，不套站点页头页脚；SEO meta 由 Worker 注入，前端不要重复维护。
 - 数据问题页的规则标签由后端注册表驱动，新增规则不需要改前端列表；但必须同步帮助中心。
+- 后台 Tab 页必须把当前 Tab 写入 URL 查询参数（如 `?tab=`，问题数据用 `?rule=`），刷新、分享与返回时保持原 Tab，不要只用组件内 state。
+- 书籍详情返回使用浏览器历史（`navigate(-1)`，无历史时回退 referrer 或搜索页），不要写死返回 `/search`；路由切换只在 PUSH/REPLACE 时滚到顶部，POP 交给浏览器恢复滚动。
 
 ### 帮助中心同步
 

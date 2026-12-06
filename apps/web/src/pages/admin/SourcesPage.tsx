@@ -1,5 +1,5 @@
 import { useState } from 'react';
-import { Link } from 'react-router-dom';
+import { Link, useSearchParams } from 'react-router-dom';
 import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query';
 import {
   AlertTriangle,
@@ -152,7 +152,16 @@ function DistributionTable({ title, items }: { title: string; items: StorageDist
 
 export function SourcesPage() {
   const queryClient = useQueryClient();
-  const [tab, setTab] = useState<TabId>('overview');
+  const [params, setParams] = useSearchParams();
+  const rawTab = params.get('tab');
+  const tab: TabId = TABS.some(item => item.id === rawTab) ? (rawTab as TabId) : 'overview';
+
+  function changeTab(next: TabId) {
+    const nextParams = new URLSearchParams(params);
+    nextParams.set('tab', next);
+    setParams(nextParams, { replace: true });
+  }
+
   const [modal, setModal] = useState<{ open: boolean; editing?: SourceRow }>({ open: false });
   const [cleanupOpen, setCleanupOpen] = useState(false);
   const [orphanOpen, setOrphanOpen] = useState(false);
@@ -337,7 +346,7 @@ export function SourcesPage() {
               type="button"
               role="tab"
               aria-selected={tab === item.id}
-              onClick={() => setTab(item.id)}
+              onClick={() => changeTab(item.id)}
               className={cn(
                 'flex items-center gap-1.5 rounded-xl px-3.5 py-2 text-xs font-medium transition',
                 tab === item.id

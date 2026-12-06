@@ -1,5 +1,5 @@
 import { useEffect, useState } from 'react';
-import { Link } from 'react-router-dom';
+import { Link, useSearchParams } from 'react-router-dom';
 import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query';
 import { Pencil, RefreshCw } from 'lucide-react';
 import { api, postJson } from '../../lib/api';
@@ -43,8 +43,9 @@ const FALLBACK = '/fallback-cover.svg';
 
 export function DataIssuesPage() {
   const queryClient = useQueryClient();
-  const [rule, setRule] = useState('baike_cover');
-  const [page, setPage] = useState(1);
+  const [params, setParams] = useSearchParams();
+  const rule = params.get('rule') || 'baike_cover';
+  const page = Math.max(1, Number(params.get('page') || 1) || 1);
   const [selected, setSelected] = useState<Set<string>>(new Set());
 
   const issues = useQuery({
@@ -78,9 +79,34 @@ export function DataIssuesPage() {
   const activeRule = issues.data?.rules.find(item => item.id === (issues.data?.rule || rule));
   const allSelected = items.length > 0 && items.every(item => selected.has(item.bookId));
 
+  const rerunAll = useMutation({
+    mutationFn: () =>
+      postJson<{
+        total: number;
+        queued: number;
+        jobs: number;
+        remaining: number;
+        action: 're-enrich' | 're-parse';
+      }>('/api/admin/data-issues/rerun', { rule: activeRule?.id || rule }),
+    onSuccess: async result => {
+      const suffix = result.remaining ? `，剩余 ${result.remaining} 本可再次点击` : '';
+      toast.success(`已创建 ${result.jobs} 个重跑任务，共 ${result.queued} 本${suffix}`);
+      await queryClient.invalidateQueries({ queryKey: ['admin'] });
+    },
+    onError: error => toast.error(error instanceof Error ? error.message : '一键重跑失败')
+  });
+
   function changeRule(next: string) {
-    setRule(next);
-    setPage(1);
+    const nextParams = new URLSearchParams(params);
+    nextParams.set('rule', next);
+    nextParams.delete('page');
+    setParams(nextParams, { replace: true });
+  }
+
+  function changePage(next: number) {
+    const nextParams = new URLSearchParams(params);
+    nextParams.set('page', String(next));
+    setParams(nextParams, { replace: true });
   }
 
   function toggle(id: string) {
@@ -103,7 +129,7 @@ export function DataIssuesPage() {
     <div>
       <AdminPageHeader
         title="问题数据"
-        description="按规则集中查看可疑的书籍元数据，确认后批量重跑补全。后续规则会继续在这里补充。"
+        description="按规则集中查看可疑的书籍元数据，可勾选批量重跑，也可以一键重跑当前类别。后续规则会继续在这里补充。"
         actions={
           <>
             <button
@@ -117,6 +143,15 @@ export function DataIssuesPage() {
             <button
               type="button"
               className="btn-primary btn-sm"
+              onClick={() => rerunAll.mutate()}
+              disabled={!issues.data?.total || rerunAll.isPending}
+            >
+              <RefreshCw className={cn('h-3.5 w-3.5', rerunAll.isPending && 'animate-spin')} />
+              一键重跑「{activeRule?.label || '本类'}」（{issues.data?.total ?? 0}）
+            </button>
+            <button
+              type="button"
+              className="btn-ghost btn-sm"
               onClick={() => rerun.mutate({ ids: [...selected], action: activeRule?.action || 're-enrich' })}
               disabled={!selected.size || rerun.isPending}
             >
@@ -257,7 +292,7 @@ export function DataIssuesPage() {
               page={page}
               pageSize={PAGE_SIZE}
               total={issues.data?.total ?? 0}
-              onChange={setPage}
+              onChange={changePage}
             />
           </>
         ) : null}
