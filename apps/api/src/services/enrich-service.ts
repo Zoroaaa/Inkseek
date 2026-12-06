@@ -269,10 +269,11 @@ export async function processEnrichJob(
   ]
     .filter(variant => variant && variant !== queryTitle && !isSuspiciousTitle(variant))
     .slice(0, 6);
+  const enabledProviders = parseProviderSetting(settings.metadata_providers);
   const providerRuns: ProviderRun[] = await runMetadataProviders(
     env,
     { title: queryTitle, author: queryAuthor, protagonist: protagonist || undefined, titleVariants },
-    parseProviderSetting(settings.metadata_providers)
+    enabledProviders
   );
   for (const run of providerRuns) {
     await recordEnrichment(env.DB, {
@@ -313,6 +314,38 @@ export async function processEnrichJob(
   const results = providerRuns
     .map(run => run.result)
     .filter((result): result is NonNullable<typeof result> => Boolean(result));
+
+  // 百科成功但没提供封面时，允许只向起点补抓封面，不覆盖百科元数据
+  let coverFallback: ProviderRun['result'] = null;
+  const needsCoverFallback =
+    !coverLocked &&
+    (!coverKey || Boolean(generatedCoverKey)) &&
+    !results.some(result => result.coverUrl) &&
+    enabledProviders.includes('qidian') &&
+    !providerRuns.some(run => run.provider === 'qidian');
+  if (needsCoverFallback) {
+    try {
+      const fallbackRuns = await runMetadataProviders(
+        env,
+        { title: queryTitle, author: queryAuthor, protagonist: protagonist || undefined, titleVariants },
+        ['qidian']
+      );
+      coverFallback = fallbackRuns.find(run => run.result?.coverUrl)?.result || null;
+      if (coverFallback?.coverUrl) {
+        await recordEnrichment(env.DB, {
+          bookId: book.id,
+          stage: 'cover_fallback',
+          provider: 'qidian',
+          result: { coverUrl: coverFallback.coverUrl, title: coverFallback.title },
+          confidence: coverFallback.confidence,
+          status: 'ok'
+        });
+      }
+    } catch (error) {
+      // 封面补抓失败不影响主流程，最终仍会用兜底封面
+      console.warn('[inkseek] cover fallback failed', error instanceof Error ? error.message : error);
+    }
+  }
 
   const best = results[0] || null;
   const providerAuthor = best?.author || results.find(result => result.author)?.author || '';
@@ -405,7 +438,8 @@ export async function processEnrichJob(
   const knownCoverUrls = new Set(
     existingCovers.map(candidate => candidate.source_url).filter((url): url is string => Boolean(url))
   );
-  const coverSources = results
+  const coverResults = coverFallback ? [...results, coverFallback] : results;
+  const coverSources = coverResults
     .filter(result => result.coverUrl && !knownCoverUrls.has(result.coverUrl))
     .slice(0, 3);
   const downloads = await Promise.all(
