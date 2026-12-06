@@ -347,6 +347,17 @@ async function runWorkersAi(
   };
 }
 
+export type ExternalRequestMode = 'full' | 'thinking' | 'json' | 'plain';
+
+/** 外部请求参数降级顺序：关闭思考 + JSON → 仅 JSON / 仅关闭思考 → 普通请求。 */
+export function buildExternalRequestModes(jsonMode: boolean, disableThinking: boolean): ExternalRequestMode[] {
+  const modes: ExternalRequestMode[] = [];
+  if (disableThinking) modes.push(jsonMode ? 'full' : 'thinking');
+  if (jsonMode) modes.push('json');
+  modes.push('plain');
+  return modes;
+}
+
 async function runExternalAi(
   env: Env,
   messages: Array<{ role: string; content: string }>,
@@ -362,7 +373,7 @@ async function runExternalAi(
   const jsonMode = Boolean(options.jsonMode);
   // Nemotron/Qwen 默认开启思考，会把 token 全耗在 reasoning 上；JSON 任务直接关闭
   const disableThinking = /nemotron|qwen/i.test(model);
-  type RequestMode = 'full' | 'json' | 'plain';
+  type RequestMode = ExternalRequestMode;
 
   const call = async (url: string, tokens: number, mode: RequestMode) => {
     const body: Record<string, unknown> = {
@@ -373,8 +384,8 @@ async function runExternalAi(
       stream: false
     };
     // 强制 JSON 输出；不支持该参数的兼容接口会在 400 时自动退回普通模式
-    if (mode !== 'plain') body.response_format = { type: 'json_object' };
-    if (mode === 'full') {
+    if (mode === 'full' || mode === 'json') body.response_format = { type: 'json_object' };
+    if (mode === 'full' || mode === 'thinking') {
       body.chat_template_kwargs = { enable_thinking: false };
       // Nemotron Super 还支持用 reasoning_effort=none 彻底关闭推理
       if (/super/i.test(model)) body.reasoning_effort = 'none';
@@ -395,10 +406,7 @@ async function runExternalAi(
   };
 
   const request = async (url: string, tokens: number) => {
-    const modes: RequestMode[] = [];
-    if (disableThinking) modes.push('full');
-    if (jsonMode) modes.push('json');
-    modes.push('plain');
+    const modes = buildExternalRequestModes(jsonMode, disableThinking);
     let lastError: unknown;
     for (const mode of modes) {
       try {
