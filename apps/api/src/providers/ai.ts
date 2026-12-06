@@ -252,43 +252,99 @@ async function externalCredentials(env: Env): Promise<{
   };
 }
 
-async function runWorkersAi(
-  env: Env,
-  model: string,
-  messages: Array<{ role: string; content: string }>,
-  maxTokens: number,
-  temperature: number
-): Promise<ChatResult> {
-  const response = (await Promise.race([
-    env.AI.run(model as never, {
-      messages,
-      max_tokens: maxTokens,
-      temperature
-    } as never),
-    // Workers AI 没有内置超时；避免一次挂起的调用拖死整个补全任务
-    new Promise<never>((_, reject) => {
-      setTimeout(() => reject(new Error('Workers AI 调用超时（60 秒）')), 60_000);
-    })
-  ])) as unknown;
+interface WorkersAiPayload {
+  content: string;
+  finishReason?: string;
+  tokensIn: number;
+  tokensOut: number;
+  raw: unknown;
+}
 
+function readWorkersAiPayload(response: unknown): WorkersAiPayload {
   let content = '';
+  let finishReason: string | undefined;
   let tokensIn = 0;
   let tokensOut = 0;
   if (typeof response === 'string') {
     content = response;
   } else if (response && typeof response === 'object') {
     const record = response as Record<string, unknown>;
-    if (typeof record.response === 'string') content = record.response;
-    else if (Array.isArray(record.choices)) {
-      const choice = record.choices[0] as { message?: { content?: string } } | undefined;
-      content = choice?.message?.content || '';
+    const result =
+      record.result && typeof record.result === 'object'
+        ? (record.result as Record<string, unknown>)
+        : record;
+    if (typeof result.response === 'string' && result.response.trim()) content = result.response;
+    else if (typeof record.response === 'string') content = record.response;
+    if (!content && Array.isArray(result.choices)) {
+      const choice = result.choices[0] as
+        | { finish_reason?: string; message?: Record<string, unknown> }
+        | undefined;
+      const message = choice?.message;
+      finishReason = choice?.finish_reason;
+      for (const field of ['content', 'reasoning_content', 'reasoning']) {
+        const value = message?.[field];
+        if (typeof value === 'string' && value.trim()) {
+          content = value;
+          break;
+        }
+      }
     }
-    const usage = record.usage as { prompt_tokens?: number; completion_tokens?: number } | undefined;
+    for (const field of ['reasoning_content', 'reasoning', 'text', 'output']) {
+      const value = record[field];
+      if (!content && typeof value === 'string' && value.trim()) content = value;
+    }
+    const usage = (result.usage || record.usage) as
+      | { prompt_tokens?: number; completion_tokens?: number }
+      | undefined;
     tokensIn = usage?.prompt_tokens || 0;
     tokensOut = usage?.completion_tokens || 0;
   }
-  if (!content.trim()) throw new Error('Workers AI 返回为空');
-  return { content, provider: 'workers-ai', model, tokensIn, tokensOut };
+  return { content, finishReason, tokensIn, tokensOut, raw: response };
+}
+
+async function runWorkersAi(
+  env: Env,
+  model: string,
+  messages: Array<{ role: string; content: string }>,
+  maxTokens: number,
+  temperature: number,
+  jsonMode = false
+): Promise<ChatResult> {
+  const call = async (tokens: number) => {
+    const body: Record<string, unknown> = {
+      messages,
+      max_tokens: tokens,
+      temperature
+    };
+    if (jsonMode) body.response_format = { type: 'json_object' };
+    // Qwen3 默认开启思考，JSON 任务需要关闭，否则可能只返回推理内容甚至为空
+    if (/qwen3/i.test(model)) body.chat_template_kwargs = { enable_thinking: false };
+    const response = (await Promise.race([
+      env.AI.run(model as never, body as never),
+      // Workers AI 没有内置超时；避免一次挂起的调用拖死整个补全任务
+      new Promise<never>((_, reject) => {
+        setTimeout(() => reject(new Error('Workers AI 调用超时（60 秒）')), 60_000);
+      })
+    ])) as unknown;
+    return readWorkersAiPayload(response);
+  };
+
+  // JSON 解析失败后兜底时多给一些 token，避免思考/截断导致内容为空
+  let payload = await call(Math.max(maxTokens, 2048));
+  if (!payload.content.trim() && Math.max(maxTokens, 2048) < 8192) {
+    payload = await call(8192);
+  }
+  if (!payload.content.trim()) {
+    const raw = JSON.stringify(payload.raw ?? null).slice(0, 240);
+    throw new Error(`Workers AI 返回为空（${raw}）`);
+  }
+  return {
+    content: payload.content,
+    provider: 'workers-ai',
+    model,
+    tokensIn: payload.tokensIn,
+    tokensOut: payload.tokensOut
+  };
 }
 
 async function runExternalAi(
@@ -387,7 +443,7 @@ async function runChat(
 
   const callExternal = () =>
     runExternalAi(env, messages, maxTokens, { model: config.externalModel, temperature, jsonMode: true });
-  const callWorkers = () => runWorkersAi(env, config.workersModel, messages, maxTokens, temperature);
+  const callWorkers = () => runWorkersAi(env, config.workersModel, messages, maxTokens, temperature, true);
   // 所有 runChat 调用都要求 JSON；返回内容不是 JSON 或不满足字段校验时换另一个模型再试一次
   const usable = (chat: ChatResult) => {
     const raw = extractJson(chat.content);
@@ -396,14 +452,25 @@ async function runChat(
   };
 
   if (preferExternal) {
+    let externalIssue = '';
     try {
       const chat = await callExternal();
       if (usable(chat)) return chat;
+      externalIssue = `外部模型返回非 JSON（${chat.content.slice(0, 120)}）`;
       console.warn('[inkseek] external AI returned non-JSON, fallback to workers-ai');
     } catch (error) {
-      console.warn('[inkseek] external AI failed, fallback to workers-ai', error instanceof Error ? error.message : error);
+      externalIssue = `外部模型调用失败：${error instanceof Error ? error.message : String(error)}`;
+      console.warn('[inkseek] external AI failed, fallback to workers-ai', externalIssue);
     }
-    return callWorkers();
+    let workersChat: ChatResult;
+    try {
+      workersChat = await callWorkers();
+    } catch (error) {
+      const message = error instanceof Error ? error.message : String(error);
+      throw new Error(`${externalIssue}；Workers AI 兜底失败：${message}`);
+    }
+    if (usable(workersChat)) return workersChat;
+    throw new Error(`${externalIssue}；Workers AI 返回非 JSON（${workersChat.content.slice(0, 120)}）`);
   }
 
   try {
