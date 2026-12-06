@@ -213,11 +213,7 @@ async function scanSuspiciousTitles(env: Env, page: number, pageSize: number): P
      WHERE b.merged_into IS NULL AND b.status != 'archived'
        AND (
          b.title LIKE '%（%' OR b.title LIKE '%(%' OR b.title LIKE '%【%' OR b.title LIKE '%[%'
-         OR b.title GLOB '*[A-Za-z]*'
-         OR b.title LIKE '%Ⅰ%' OR b.title LIKE '%Ⅱ%' OR b.title LIKE '%Ⅲ%'
-         OR b.title LIKE '%Ⅳ%' OR b.title LIKE '%Ⅴ%' OR b.title LIKE '%Ⅵ%'
-         OR b.title LIKE '%Ⅶ%' OR b.title LIKE '%Ⅷ%' OR b.title LIKE '%Ⅸ%'
-         OR b.title LIKE '%Ⅹ%'
+         OR b.title GLOB '*[a-z]*'
        )
      ORDER BY b.updated_at DESC
      LIMIT 5000`
@@ -343,7 +339,7 @@ const RULES: DataIssueRule[] = [
     id: 'title_suspicious',
     label: '书名疑似异常',
     description:
-      '书名含拼音缩写、错字混写、括号注记或卷册标记（如「海贼王之mcgs」「全 z 法 s」「六迹之梦魇宫（六迹系列第二部）」），可信源可能搜不到。重跑补全会用规范检索词查找可信源，校验通过后自动更正书名，原书名保留为别名。',
+      '书名含拼音缩写、拆字混写或括号注记（如「文y帝g」「海贼王之mcgs」「全 z 法 s」「六迹之梦魇宫（六迹系列第二部）」），可信源可能搜不到。官方的卷册标记（如「斗罗大陆II绝世唐门」）不会判定为异常。重跑补全会结合作者与正文推断规范书名并查找可信源；可信源搜不到但 AI 把握 ≥0.9 时也会采用推断书名，原书名保留为别名。',
     severity: 'warning',
     action: 're-enrich',
     scan: scanSuspiciousTitles

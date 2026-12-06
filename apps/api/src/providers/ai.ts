@@ -18,8 +18,10 @@ export interface AiFilenameResult {
   title: string;
   author: string;
   aliases: string[];
-  /** 书名含拼音缩写、错字或注记时给出的规范检索词，仅用于可信源检索，不直接写入书名。 */
+  /** 书名含拼音缩写、错字或注记时给出的规范检索词，仅用于可信源检索。 */
   searchTitles: string[];
+  /** 对 searchTitles 第一个书名的把握；可信源搜不到且 ≥0.9 时才允许直接采用。 */
+  searchTitleConfidence: number;
   category: string;
   tags: string[];
   edition: string;
@@ -92,19 +94,79 @@ function settingTokens(settings: SettingsMap, key: string, fallback: number, min
   return Math.min(max, Math.max(min, Math.round(value)));
 }
 
-function extractJson(text: string): unknown {
+/** 从模型输出中截取第一个配平的 JSON 对象，兼容前后混入解释文字的情况。 */
+function balancedJsonObject(text: string): string | null {
+  const start = text.indexOf('{');
+  if (start < 0) return null;
+  let depth = 0;
+  let inString = false;
+  let escaped = false;
+  for (let index = start; index < text.length; index += 1) {
+    const char = text[index];
+    if (inString) {
+      if (escaped) escaped = false;
+      else if (char === '\\') escaped = true;
+      else if (char === '"') inString = false;
+      continue;
+    }
+    if (char === '"') {
+      inString = true;
+    } else if (char === '{') {
+      depth += 1;
+    } else if (char === '}') {
+      depth -= 1;
+      if (depth === 0) return text.slice(start, index + 1);
+    }
+  }
+  return null;
+}
+
+export function extractJson(text: string): unknown {
   const cleaned = text
+    .replace(/^\uFEFF/, '')
     .replace(/```json/gi, '')
     .replace(/```/g, '')
     .trim();
   const start = cleaned.indexOf('{');
   const end = cleaned.lastIndexOf('}');
   if (start < 0 || end <= start) return null;
-  try {
-    return JSON.parse(cleaned.slice(start, end + 1));
-  } catch {
-    return null;
+  const segments = new Set<string>([cleaned.slice(start, end + 1)]);
+  const balanced = balancedJsonObject(cleaned);
+  if (balanced) segments.add(balanced);
+  for (const segment of segments) {
+    try {
+      return JSON.parse(segment);
+    } catch {
+      // 模型偶尔在末尾多写逗号；修复后再试一次
+      try {
+        return JSON.parse(segment.replace(/,\s*([}\]])/g, '$1'));
+      } catch {
+        // 继续尝试下一个截取片段
+      }
+    }
   }
+  return null;
+}
+
+const PLACEHOLDER_TEXTS = new Set([
+  '书名',
+  '标题',
+  '书名或空字符串',
+  '示例书名',
+  '作者或空字符串',
+  '主角姓名或空字符串',
+  '3-6个标签',
+  '150-300字简介',
+  '简短理由',
+  '...',
+  '……',
+  'xxx',
+  'XXX'
+]);
+
+function isPlaceholderText(value: string): boolean {
+  const text = value.trim();
+  return !text || PLACEHOLDER_TEXTS.has(text) || /^[.。…·]+$/.test(text);
 }
 
 function toStringArray(value: unknown, limit = 8): string[] {
@@ -157,15 +219,17 @@ export function extractExternalContent(payload: ExternalChatPayload): string {
   return content;
 }
 
-function resolveTaskConfig(settings: Record<string, string>, task: AiTask): TaskConfig {
+export function resolveTaskConfig(settings: Record<string, string>, task: AiTask): TaskConfig {
   const taskProvider = settings[`ai_${task}_provider`] || '';
   const globalProvider = settings.ai_provider || 'hybrid';
   const provider = (taskProvider || globalProvider) as TaskConfig['provider'];
   const overrideModel = settings[`ai_${task}_model`] || '';
+  // 任务级模型覆盖可能是 Workers AI 模型（@cf/...），也可能是外部模型；不能混用
+  const overrideIsWorkers = overrideModel.startsWith('@cf/');
   return {
     provider: ['workers', 'external', 'hybrid'].includes(provider) ? provider : 'hybrid',
-    workersModel: overrideModel || settings.ai_model || DEFAULT_MODEL,
-    externalModel: overrideModel || settings.ai_external_model || DEFAULT_EXTERNAL_MODEL
+    workersModel: overrideIsWorkers ? overrideModel : settings.ai_model || DEFAULT_MODEL,
+    externalModel: !overrideIsWorkers && overrideModel ? overrideModel : settings.ai_external_model || DEFAULT_EXTERNAL_MODEL
   };
 }
 
@@ -231,7 +295,7 @@ async function runExternalAi(
   env: Env,
   messages: Array<{ role: string; content: string }>,
   maxTokens: number,
-  options: { model?: string; baseUrl?: string; apiKey?: string; temperature?: number } = {}
+  options: { model?: string; baseUrl?: string; apiKey?: string; temperature?: number; jsonMode?: boolean } = {}
 ): Promise<ChatResult> {
   const credentials = await externalCredentials(env);
   const apiKey = options.apiKey || credentials.apiKey;
@@ -239,19 +303,29 @@ async function runExternalAi(
   const baseUrl = (options.baseUrl || credentials.baseUrl).replace(/\/+$/, '');
   const model = options.model || credentials.defaultModel;
   const temperature = options.temperature ?? 0.2;
+  const jsonMode = Boolean(options.jsonMode);
 
-  const call = async (url: string, tokens: number) => {
+  const call = async (url: string, tokens: number, useJsonMode = jsonMode) => {
+    const body: Record<string, unknown> = {
+      model,
+      messages,
+      temperature,
+      max_tokens: tokens,
+      stream: false
+    };
+    // 强制 JSON 输出；不支持该参数的兼容接口会在 400 时自动退回普通模式
+    if (useJsonMode) body.response_format = { type: 'json_object' };
     const response = await withThrottle(env, url, AI_THROTTLE, () =>
       fetch(url, {
         method: 'POST',
         headers: { Authorization: `Bearer ${apiKey}`, 'Content-Type': 'application/json' },
-        body: JSON.stringify({ model, messages, temperature, max_tokens: tokens, stream: false }),
+        body: JSON.stringify(body),
         signal: AbortSignal.timeout(45_000)
       })
     );
     if (!response.ok) {
-      const body = await response.text().catch(() => '');
-      throw new Error(`外部 AI HTTP ${response.status}: ${body.slice(0, 200)}`);
+      const text = await response.text().catch(() => '');
+      throw new Error(`外部 AI HTTP ${response.status}: ${text.slice(0, 200)}`);
     }
     return (await response.json()) as ExternalChatPayload;
   };
@@ -261,18 +335,26 @@ async function runExternalAi(
   try {
     payload = await call(url, maxTokens);
   } catch (error) {
+    const message = error instanceof Error ? error.message : '';
     // 允许用户只填域名（不带 /v1）；401/403 等鉴权错误不重试，直接抛出
-    if (error instanceof Error && /HTTP 404/.test(error.message)) {
+    if (/HTTP 404/.test(message)) {
       url = `${baseUrl}/v1/chat/completions`;
       payload = await call(url, maxTokens);
+    } else if (jsonMode && /HTTP (400|422)/.test(message)) {
+      payload = await call(url, maxTokens, false);
     } else {
       throw error;
     }
   }
 
+  const finishReason = payload.choices?.[0]?.finish_reason;
+  const preview = readExternalContent(payload);
   // 推理模型可能把 token 全耗在 reasoning 上导致 content 为空，扩容重试一次
-  if (!readExternalContent(payload).trim() && payload.choices?.[0]?.finish_reason === 'length' && maxTokens < 8192) {
+  if (!preview.trim() && finishReason === 'length' && maxTokens < 8192) {
     payload = await call(url, Math.min(8192, maxTokens * 4));
+  } else if (jsonMode && preview.trim() && !extractJson(preview) && finishReason === 'length' && maxTokens < 8192) {
+    // JSON 被 token 上限截断时扩容重试，避免把半截 JSON 交给调用方
+    payload = await call(url, Math.min(8192, maxTokens * 2));
   }
 
   const content = extractExternalContent(payload);
@@ -285,11 +367,14 @@ async function runExternalAi(
   };
 }
 
+type JsonValidator = (raw: Record<string, unknown>) => boolean;
+
 async function runChat(
   env: Env,
   messages: Array<{ role: string; content: string }>,
   task: AiTask,
-  maxTokens = 900
+  maxTokens = 900,
+  validate?: JsonValidator
 ): Promise<ChatResult> {
   const settings = await getSettings(env.DB);
   const config = resolveTaskConfig(settings, task);
@@ -300,20 +385,39 @@ async function runChat(
     config.provider === 'external' ||
     (config.provider === 'hybrid' && task === 'classify' && externalConfigured);
 
+  const callExternal = () =>
+    runExternalAi(env, messages, maxTokens, { model: config.externalModel, temperature, jsonMode: true });
+  const callWorkers = () => runWorkersAi(env, config.workersModel, messages, maxTokens, temperature);
+  // 所有 runChat 调用都要求 JSON；返回内容不是 JSON 或不满足字段校验时换另一个模型再试一次
+  const usable = (chat: ChatResult) => {
+    const raw = extractJson(chat.content);
+    if (!raw || typeof raw !== 'object' || Array.isArray(raw)) return false;
+    return validate ? validate(raw as Record<string, unknown>) : true;
+  };
+
   if (preferExternal) {
     try {
-      return await runExternalAi(env, messages, maxTokens, { model: config.externalModel, temperature });
+      const chat = await callExternal();
+      if (usable(chat)) return chat;
+      console.warn('[inkseek] external AI returned non-JSON, fallback to workers-ai');
     } catch (error) {
       console.warn('[inkseek] external AI failed, fallback to workers-ai', error instanceof Error ? error.message : error);
     }
+    return callWorkers();
   }
 
   try {
-    return await runWorkersAi(env, config.workersModel, messages, maxTokens, temperature);
+    const chat = await callWorkers();
+    if (usable(chat)) return chat;
+    if (externalConfigured) {
+      console.warn('[inkseek] workers-ai returned non-JSON, fallback to external');
+      return callExternal();
+    }
+    return chat;
   } catch (error) {
     if (externalConfigured) {
       console.warn('[inkseek] workers-ai failed, fallback to external', error instanceof Error ? error.message : error);
-      return runExternalAi(env, messages, maxTokens, { model: config.externalModel, temperature });
+      return callExternal();
     }
     throw error;
   }
@@ -387,7 +491,7 @@ async function recordAiFailure(
 
 export async function parseFilenameWithAi(
   env: Env,
-  input: { bookId: string; filename: string; sample: string; categories: string[] }
+  input: { bookId: string; filename: string; author?: string; sample: string; categories: string[] }
 ): Promise<({ result: AiFilenameResult } & ChatResult) | null> {
   const settings = await getSettings(env.DB);
   const allowedTags = parseTagVocabulary(settings.ai_tag_vocabulary);
@@ -401,24 +505,32 @@ export async function parseFilenameWithAi(
     {
       role: 'user',
       content: `文件名：${input.filename}
+作者（如有）：${input.author || '未知'}
 可选分类：${input.categories.join('、')}
 可选标签：${allowedTags.join('、')}
 正文开头（可能明确写出书名、作者、简介、分类等信息；只采用明确出现的内容，不要猜测）：
 ${input.sample.slice(0, 2400)}
 
-请输出 JSON：
-{"title":"书名","author":"作者或空字符串","aliases":["别名"],"searchTitles":["规范检索词"],"category":"分类","tags":["标签"],"edition":"版本说明或空字符串","serialStatus":"completed|ongoing|unknown","confidence":0.0}
+请只输出一个 JSON 对象，不要输出 Markdown、解释、思考过程，也不要照抄示例里的「书名」「作者或空字符串」等占位符：
+{"title":"书名","author":"作者或空字符串","aliases":["别名"],"searchTitles":["规范检索词"],"searchTitleConfidence":0.0,"category":"分类","tags":["标签"],"edition":"版本说明或空字符串","serialStatus":"completed|ongoing|unknown","confidence":0.0}
 要求：title 必填，以文件名中的书名为准；author、分类、标签等字段只在文件名或正文开头明确写出时填写，没有明确写出就留空，禁止猜测或编造；confidence 表示你对识别结果的置信度。
-searchTitles 仅用于可信源检索：当书名包含拼音首字母缩写、错字、拆字、乱码或多余注记（例如「海贼王之mcgs」→「海贼王之母巢果实」，「全 z 法 s」→「全职法师」），请给出 1-3 个最可能的规范书名；没有把握就留空数组。searchTitles 不会直接写入书名，只有可信源校验通过后才会采用可信源书名。
+searchTitles 仅用于可信源检索：当书名包含拼音首字母缩写、错字、拆字、乱码或多余注记时，请结合作者、正文开头（可能明确写出规范书名）和已知作品，给出 1-3 个最可能的规范书名。例如「文y帝g」+ 作者我最白 → 文娱帝国，「海贼王之mcgs」→ 海贼王之母巢果实，「全 z 法 s」→ 全职法师；没有把握就留空数组。
+searchTitleConfidence 表示你对 searchTitles 第一个书名的把握（0-1）；没有 searchTitles 时填 0。只有可信源完全搜不到时，才会在把握 ≥0.9 时直接采用该书名。
 edition 只在文件名/正文明确出现版本标记时填写，统一为：精校版、未删减版、修订版、典藏版、插图版、彩图版、完整版；没有则空字符串，不要猜测。`
     }
   ];
 
   try {
-    const chat = await runChat(env, messages, 'filename', maxTokens);
+    const chat = await runChat(env, messages, 'filename', maxTokens, raw => {
+      return typeof raw.title === 'string' && !isPlaceholderText(raw.title);
+    });
     const raw = extractJson(chat.content) as Record<string, unknown> | null;
-    if (!raw || typeof raw.title !== 'string' || !raw.title.trim()) {
-      await recordAiFailure(env, input.bookId, 'ai_filename', 'AI 返回无法解析为 JSON 或缺少 title');
+    if (!raw || typeof raw.title !== 'string' || isPlaceholderText(raw.title)) {
+      const modelLabel = `${chat.provider}/${chat.model}`;
+      const reason = raw
+        ? `AI 返回了示例占位符而不是真实书名（模型 ${modelLabel}，${String(raw.title ?? '').slice(0, 40)}）`
+        : `AI 返回无法解析为 JSON（模型 ${modelLabel}，返回内容：${chat.content.slice(0, 240)}）`;
+      await recordAiFailure(env, input.bookId, 'ai_filename', reason);
       return null;
     }
     const category = typeof raw.category === 'string' ? raw.category : '';
@@ -429,6 +541,7 @@ edition 只在文件名/正文明确出现版本标记时填写，统一为：�
       searchTitles: toStringArray(raw.searchTitles, 5)
         .map(title => collapseCjkSpaces(title).slice(0, 120))
         .filter(title => title.length >= 2),
+      searchTitleConfidence: clamp(raw.searchTitleConfidence, 0),
       category: resolveCategory(category, input.categories),
       tags: toStringArray(raw.tags, 6).filter(tag => allowedTags.includes(tag)),
       edition: normalizeEdition(typeof raw.edition === 'string' ? raw.edition : ''),
@@ -473,7 +586,12 @@ ${input.opening.slice(0, 8000)}
     const chat = await runChat(env, messages, 'filename', 300);
     const raw = extractJson(chat.content) as Record<string, unknown> | null;
     if (!raw) {
-      await recordAiFailure(env, input.bookId, 'ai_opening', 'AI 返回无法解析为 JSON');
+      await recordAiFailure(
+        env,
+        input.bookId,
+        'ai_opening',
+        `AI 返回无法解析为 JSON（模型 ${chat.provider}/${chat.model}，返回内容：${chat.content.slice(0, 240)}）`
+      );
       return null;
     }
     const result: AiProtagonistResult = {
@@ -519,17 +637,27 @@ export async function classifyBookWithAi(
 正文片段：
 ${input.sample.slice(0, 2000)}
 
-请输出 JSON：
+请只输出一个 JSON 对象，不要输出 Markdown、解释、思考过程，也不要照抄示例里的占位符：
 {"category":"分类","tags":["3-6个标签"],"synopsis":"150-300字简介","serialStatus":"completed|ongoing|unknown","confidence":0.0}
 标签要求：只能从可选标签里选 3-6 个，必须与文本或已知信息相符；不确定就少选，不要凭空猜测。`
     }
   ];
 
   try {
-    const chat = await runChat(env, messages, 'classify', maxTokens);
+    const chat = await runChat(env, messages, 'classify', maxTokens, raw => {
+      const category = typeof raw.category === 'string' ? raw.category : '';
+      const tags = toStringArray(raw.tags, 8).filter(tag => allowedTags.includes(tag));
+      const synopsis = typeof raw.synopsis === 'string' ? raw.synopsis.trim() : '';
+      return Boolean(resolveCategory(category, input.categories)) || tags.length > 0 || synopsis.length >= 30;
+    });
     const raw = extractJson(chat.content) as Record<string, unknown> | null;
     if (!raw) {
-      await recordAiFailure(env, input.bookId, 'ai_classify', 'AI 返回无法解析为 JSON');
+      await recordAiFailure(
+        env,
+        input.bookId,
+        'ai_classify',
+        `AI 返回无法解析为 JSON（模型 ${chat.provider}/${chat.model}，返回内容：${chat.content.slice(0, 240)}）`
+      );
       return null;
     }
     const category = typeof raw.category === 'string' ? raw.category : '';
@@ -603,7 +731,7 @@ export async function judgeDuplicateWithAi(
     }
   ];
   try {
-    const chat = await runChat(env, messages, 'classify', 500);
+    const chat = await runChat(env, messages, 'classify', 500, raw => typeof raw.sameBook === 'boolean');
     const raw = extractJson(chat.content) as Record<string, unknown> | null;
     if (!raw || typeof raw.sameBook !== 'boolean') return null;
     return {

@@ -6,14 +6,16 @@ describe('isSuspiciousTitle', () => {
     expect(isSuspiciousTitle('海贼王之mcgs')).toBe(true);
     expect(isSuspiciousTitle('全 z 法 s')).toBe(true);
     expect(isSuspiciousTitle('韩y之g影j错')).toBe(true);
+    expect(isSuspiciousTitle('文y帝g')).toBe(true);
     expect(isSuspiciousTitle('六迹之梦魇宫（六迹系列第二部）')).toBe(true);
-    expect(isSuspiciousTitle('坏蛋是怎样炼成的Ⅰ')).toBe(true);
   });
 
-  it('不误判正常书名', () => {
+  it('不误判官方书名与卷册标记', () => {
     expect(isSuspiciousTitle('诡秘之主')).toBe(false);
     expect(isSuspiciousTitle('轮回乐园')).toBe(false);
     expect(isSuspiciousTitle('大奉打更人')).toBe(false);
+    expect(isSuspiciousTitle('斗罗大陆II绝世唐门')).toBe(false);
+    expect(isSuspiciousTitle('坏蛋是怎样炼成的Ⅰ')).toBe(false);
   });
 });
 

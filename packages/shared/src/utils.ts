@@ -78,11 +78,13 @@ function toArabicNumber(raw: string): number | null {
 export function isSuspiciousTitle(title: string): boolean {
   const value = title.trim();
   if (!value) return false;
+  // 括号注记通常不是官方书名的一部分
   if (/[（(【\[]/.test(value)) return true;
-  if (/[\u2160-\u217f]/.test(value)) return true;
-  if (/[\u3400-\u4dbf\u4e00-\u9fff][a-zA-Z]|[a-zA-Z][\u3400-\u4dbf\u4e00-\u9fff]/.test(value)) return true;
-  if (/[\u3400-\u4dbf\u4e00-\u9fff]\s+[a-zA-Z]{1,2}(?:\s|$)/.test(value)) return true;
-  const singleLetterTokens = value.split(/\s+/).filter(token => /^[a-zA-Z]{1,2}$/.test(token)).length;
+  // 只有小写拉丁字母与中文直接混排才视为拆字/缩写；斗罗大陆II、坏蛋是怎样炼成的Ⅰ 这类官方卷册标记不误判
+  if (/[\u3400-\u4dbf\u4e00-\u9fff][a-z]|[a-z][\u3400-\u4dbf\u4e00-\u9fff]/.test(value)) return true;
+  // 空格分隔的单个/两个小写字母（如「全 z 法 s」）
+  if (/[\u3400-\u4dbf\u4e00-\u9fff]\s+[a-z]{1,2}(?:\s|$)/.test(value)) return true;
+  const singleLetterTokens = value.split(/\s+/).filter(token => /^[a-z]{1,2}$/.test(token)).length;
   return singleLetterTokens >= 2;
 }
 

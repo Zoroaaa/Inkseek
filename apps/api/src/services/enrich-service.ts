@@ -154,6 +154,7 @@ export async function processEnrichJob(
   // 书名疑似含缩写/注记时，只允许可信源校验后回填规范书名，不直接采用 AI 猜测
   const suspiciousTitle = isSuspiciousTitle(book.title);
   let aiSearchTitles: string[] = [];
+  let aiSearchTitleConfidence = 0;
   let authorName = book.author_name || '';
   let description = book.description || '';
   let serialStatus = book.serial_status;
@@ -190,11 +191,15 @@ export async function processEnrichJob(
     const ai = await parseFilenameWithAi(env, {
       bookId: book.id,
       filename: book.raw_filename || book.title,
+      author: book.author_name || authorName,
       sample,
       categories: categoryNames
     });
     if (ai) {
-      if (ai.result.searchTitles.length) aiSearchTitles = ai.result.searchTitles;
+      if (ai.result.searchTitles.length) {
+        aiSearchTitles = ai.result.searchTitles;
+        aiSearchTitleConfidence = ai.result.searchTitleConfidence;
+      }
       if (
         !locks.includes('title') &&
         ai.result.title &&
@@ -343,6 +348,7 @@ export async function processEnrichJob(
   }
 
   // 书名疑似含缩写/注记且可信源校验通过时，用可信源书名回填；原书名会保留为别名
+  let sourceTitleAdopted = false;
   if (
     best &&
     suspiciousTitle &&
@@ -354,6 +360,7 @@ export async function processEnrichJob(
     normalizeTitleKey(best.title) !== normalizeTitleKey(queryTitle)
   ) {
     title = collapseCjkSpaces(best.title.trim());
+    sourceTitleAdopted = true;
     await recordEnrichment(env.DB, {
       bookId: book.id,
       stage: 'title_normalize',
@@ -361,6 +368,29 @@ export async function processEnrichJob(
       result: { from: queryTitle, to: title },
       status: 'ok'
     });
+  }
+
+  // 可信源完全没查到、但 AI 对规范书名的把握很高时，允许直接采用 AI 推断
+  if (!sourceTitleAdopted && suspiciousTitle && !locks.includes('title') && aiSearchTitleConfidence >= 0.9) {
+    // searchTitleConfidence 只对第一个候选负责，不跳过第一个去采用后面的候选
+    const inferredTitle = aiSearchTitles[0] ? collapseCjkSpaces(aiSearchTitles[0]) : '';
+    if (
+      inferredTitle &&
+      inferredTitle.length >= 2 &&
+      inferredTitle.length <= 120 &&
+      !isSuspiciousTitle(inferredTitle) &&
+      normalizeTitleKey(inferredTitle) !== normalizeTitleKey(queryTitle)
+    ) {
+      title = inferredTitle;
+      await recordEnrichment(env.DB, {
+        bookId: book.id,
+        stage: 'title_ai_inferred',
+        provider: 'ai',
+        result: { from: queryTitle, to: title, confidence: aiSearchTitleConfidence },
+        confidence: aiSearchTitleConfidence,
+        status: 'ok'
+      });
+    }
   }
 
   // 3. 封面候选下载（跳过已抓过的来源 URL，最多 3 个源）
