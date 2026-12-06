@@ -13,7 +13,15 @@ import { runMetadataProviders, parseProviderSetting, type ProviderRun } from '..
 import { downloadCoverToR2, uploadGeneratedCover } from '../providers/covers';
 import { sampleText, stripFootnotes } from '../lib/text';
 import { detectEdition } from '../lib/edition';
-import { normalizeTitleKey, collapseCjkSpaces, normalizeTagsToVocabulary, parseTagVocabulary, UNCATEGORIZED_CATEGORY_SLUG } from '@inkseek/shared';
+import {
+  normalizeTitleKey,
+  collapseCjkSpaces,
+  normalizeTagsToVocabulary,
+  parseTagVocabulary,
+  isSuspiciousTitle,
+  buildTitleSearchVariants,
+  UNCATEGORIZED_CATEGORY_SLUG
+} from '@inkseek/shared';
 import { indexBook } from './index-service';
 import { organizeBookStorage } from './storage-organize-service';
 
@@ -143,6 +151,9 @@ export async function processEnrichJob(
   const evidence = parseEvidence(book);
 
   let title = book.title;
+  // 书名疑似含缩写/注记时，只允许可信源校验后回填规范书名，不直接采用 AI 猜测
+  const suspiciousTitle = isSuspiciousTitle(book.title);
+  let aiSearchTitles: string[] = [];
   let authorName = book.author_name || '';
   let description = book.description || '';
   let serialStatus = book.serial_status;
@@ -174,8 +185,8 @@ export async function processEnrichJob(
   const aiEnabled = (settings.ai_provider || 'hybrid') !== 'off';
   let protagonist = typeof metadata.protagonist === 'string' ? metadata.protagonist : '';
 
-  // 1. 文件名 AI 兜底：规则置信度低或缺作者时才调用
-  if (aiEnabled && (book.confidence < 0.8 || !authorName)) {
+  // 1. 文件名 AI 兜底：规则置信度低、缺作者或书名疑似异常时才调用
+  if (aiEnabled && (book.confidence < 0.8 || !authorName || suspiciousTitle)) {
     const ai = await parseFilenameWithAi(env, {
       bookId: book.id,
       filename: book.raw_filename || book.title,
@@ -183,7 +194,13 @@ export async function processEnrichJob(
       categories: categoryNames
     });
     if (ai) {
-      if (!locks.includes('title') && ai.result.title && ai.result.confidence >= Math.max(0.7, book.confidence)) {
+      if (ai.result.searchTitles.length) aiSearchTitles = ai.result.searchTitles;
+      if (
+        !locks.includes('title') &&
+        ai.result.title &&
+        ai.result.confidence >= Math.max(0.7, book.confidence) &&
+        !suspiciousTitle
+      ) {
         title = ai.result.title;
       }
       if (!locks.includes('author') && ai.result.author && (!authorName || ai.result.confidence >= 0.85)) {
@@ -238,10 +255,18 @@ export async function processEnrichJob(
   }
   if (protagonist) metadata.protagonist = protagonist;
 
-  // 2. 元数据抓取
+  // 2. 元数据抓取：先尝试规范后的书名变体，再回退原书名
+  const titleVariants = [
+    ...new Set([
+      ...buildTitleSearchVariants(queryTitle),
+      ...aiSearchTitles.map(item => collapseCjkSpaces(item))
+    ])
+  ]
+    .filter(variant => variant && variant !== queryTitle && !isSuspiciousTitle(variant))
+    .slice(0, 6);
   const providerRuns: ProviderRun[] = await runMetadataProviders(
     env,
-    { title: queryTitle, author: queryAuthor, protagonist: protagonist || undefined },
+    { title: queryTitle, author: queryAuthor, protagonist: protagonist || undefined, titleVariants },
     parseProviderSetting(settings.metadata_providers)
   );
   for (const run of providerRuns) {
@@ -315,6 +340,27 @@ export async function processEnrichJob(
     if (!locks.includes('first_published_at') && best.firstPublishedAt) firstPublishedAt = best.firstPublishedAt;
     if (!locks.includes('completed_at') && best.completedAt) completedAt = best.completedAt;
     confidence = Math.max(confidence, best.confidence * 0.9 + 0.05);
+  }
+
+  // 书名疑似含缩写/注记且可信源校验通过时，用可信源书名回填；原书名会保留为别名
+  if (
+    best &&
+    suspiciousTitle &&
+    !locks.includes('title') &&
+    best.title.trim().length >= 2 &&
+    best.title.trim().length <= 120 &&
+    !isSuspiciousTitle(best.title) &&
+    best.confidence >= 0.6 &&
+    normalizeTitleKey(best.title) !== normalizeTitleKey(queryTitle)
+  ) {
+    title = collapseCjkSpaces(best.title.trim());
+    await recordEnrichment(env.DB, {
+      bookId: book.id,
+      stage: 'title_normalize',
+      provider: best.provider,
+      result: { from: queryTitle, to: title },
+      status: 'ok'
+    });
   }
 
   // 3. 封面候选下载（跳过已抓过的来源 URL，最多 3 个源）

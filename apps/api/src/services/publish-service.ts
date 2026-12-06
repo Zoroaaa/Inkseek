@@ -106,6 +106,8 @@ export async function deleteBook(env: Env, id: string, actorId?: string): Promis
     env.DB.prepare('DELETE FROM enrichment_runs WHERE book_id = ?').bind(id),
     env.DB.prepare('DELETE FROM import_items WHERE book_id = ?').bind(id),
     env.DB.prepare('DELETE FROM book_search WHERE book_id = ?').bind(id),
+    env.DB.prepare('DELETE FROM ai_audit_findings WHERE book_id = ?').bind(id),
+    env.DB.prepare('DELETE FROM user_bookshelf WHERE book_id = ?').bind(id),
     env.DB.prepare('DELETE FROM books WHERE id = ?').bind(id)
   ]);
   await logAudit(env.DB, { actorId, action: 'book.delete', targetType: 'book', targetId: id });

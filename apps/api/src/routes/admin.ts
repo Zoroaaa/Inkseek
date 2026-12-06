@@ -558,7 +558,17 @@ adminRoutes.post('/sources/:id/scan', async c => {
   return ok(c, { queued: true });
 });
 
-adminRoutes.get('/categories', async c => ok(c, await listCategories(c.env.DB, false)));
+adminRoutes.get('/categories', async c => {
+  const rows = await listCategories(c.env.DB, false);
+  // 书籍管理的分类筛选需要把「无分类」和「未分类」合并成一个带数量的选项
+  if (c.req.query('include') !== 'uncategorized') return ok(c, rows);
+  const count = await c.env.DB.prepare(
+    `SELECT COUNT(*) AS count FROM books b
+     LEFT JOIN categories c ON c.id = b.category_id
+     WHERE b.category_id IS NULL OR c.slug = 'weifenlei'`
+  ).first<{ count: number }>();
+  return ok(c, { categories: rows, uncategorizedCount: count?.count ?? 0 });
+});
 
 adminRoutes.post('/categories/reorder', async c => {
   const input = await parseJsonBody(c, reorderCategoriesSchema);
@@ -769,7 +779,8 @@ adminRoutes.post('/data-issues/rerun', async c => {
       total: result.total,
       queued: result.queued,
       jobs: result.jobs,
-      remaining: result.remaining
+      remaining: result.remaining,
+      skipped: result.skipped
     }
   });
   return ok(c, result);

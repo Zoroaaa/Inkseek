@@ -23,6 +23,8 @@ export interface MetadataQuery {
   author: string;
   /** 正文识别出的主角名；没有作者时用于校验百科词条是否同一本书。 */
   protagonist?: string;
+  /** 书名注记/卷册/缩写还原后的候选检索词，按优先级排列。 */
+  titleVariants?: string[];
 }
 
 function bigrams(value: string): Set<string> {

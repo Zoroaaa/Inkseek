@@ -31,6 +31,125 @@ export function collapseCjkSpaces(value: string): string {
   return value.replace(/([\u3400-\u4dbf\u4e00-\u9fff])\s+(?=[\u3400-\u4dbf\u4e00-\u9fff])/g, '$1');
 }
 
+const ROMAN_VALUES: Record<string, number> = {
+  I: 1,
+  II: 2,
+  III: 3,
+  IV: 4,
+  V: 5,
+  VI: 6,
+  VII: 7,
+  VIII: 8,
+  IX: 9,
+  X: 10,
+  XI: 11,
+  XII: 12
+};
+const CJK_DIGITS: Record<string, number> = {
+  一: 1,
+  二: 2,
+  三: 3,
+  四: 4,
+  五: 5,
+  六: 6,
+  七: 7,
+  八: 8,
+  九: 9
+};
+
+function toArabicNumber(raw: string): number | null {
+  if (/^\d{1,3}$/.test(raw)) return Number(raw);
+  const roman = raw.toUpperCase();
+  if (ROMAN_VALUES[roman] !== undefined) return ROMAN_VALUES[roman]!;
+  if (raw === '十') return 10;
+  if (/^十[一二三四五六七八九]$/.test(raw)) return 10 + CJK_DIGITS[raw[1]!]!;
+  if (/^[一二三四五六七八九]十$/.test(raw)) return CJK_DIGITS[raw[0]!]! * 10;
+  if (/^[一二三四五六七八九]十[一二三四五六七八九]$/.test(raw)) {
+    return CJK_DIGITS[raw[0]!]! * 10 + CJK_DIGITS[raw[2]!]!;
+  }
+  if (CJK_DIGITS[raw] !== undefined) return CJK_DIGITS[raw]!;
+  return null;
+}
+
+/**
+ * 识别疑似不规范的书名：拼音缩写/错字混写、卷册罗马数字、括号注记等。
+ * 只用于后台问题扫描与触发补全，不会直接据此改写书名。
+ */
+export function isSuspiciousTitle(title: string): boolean {
+  const value = title.trim();
+  if (!value) return false;
+  if (/[（(【\[]/.test(value)) return true;
+  if (/[\u2160-\u217f]/.test(value)) return true;
+  if (/[\u3400-\u4dbf\u4e00-\u9fff][a-zA-Z]|[a-zA-Z][\u3400-\u4dbf\u4e00-\u9fff]/.test(value)) return true;
+  if (/[\u3400-\u4dbf\u4e00-\u9fff]\s+[a-zA-Z]{1,2}(?:\s|$)/.test(value)) return true;
+  const singleLetterTokens = value.split(/\s+/).filter(token => /^[a-zA-Z]{1,2}$/.test(token)).length;
+  return singleLetterTokens >= 2;
+}
+
+/**
+ * 生成可信源检索用的书名变体：去括号注记、去卷册后缀、罗马数字转阿拉伯数字。
+ * 返回顺序保持“最可能命中”的优先级，原书名始终在第一位，由调用方决定是否跳过。
+ */
+export function buildTitleSearchVariants(title: string): string[] {
+  const variants: string[] = [];
+  const add = (value: string) => {
+    const cleaned = collapseCjkSpaces(value)
+      .replace(/^[\s·・:：\-–—_.,!?;；]+|[\s·・:：\-–—_.,!?;；]+$/g, '')
+      .replace(/\s{2,}/g, ' ')
+      .trim();
+    if (cleaned && !variants.includes(cleaned)) variants.push(cleaned);
+  };
+  const original = collapseCjkSpaces(title).trim();
+  if (!original) return variants;
+  add(original);
+  add(original.replace(/\s+/g, ''));
+
+  const withoutBrackets = original
+    .replace(/[（(【\[][^）)】\]]*[）)】\]]/g, ' ')
+    .replace(/\s{2,}/g, ' ')
+    .trim();
+  if (withoutBrackets) {
+    add(withoutBrackets);
+    add(withoutBrackets.replace(/\s+/g, ''));
+  }
+
+  // NFKC 会把 Ⅰ/Ⅱ 转成 I/II，全角数字转半角，便于统一解析卷册后缀
+  const normalizedBase = (withoutBrackets || original).normalize('NFKC');
+  const suffixPatterns = [
+    /^(.*?)(?:第\s*)?([0-9]{1,3}|[IVX]{1,5}|[一二三四五六七八九十]{1,3})\s*[部卷册集篇]$/i,
+    /^(.*?)[\s·・:：\-–—_]*([0-9]{1,3}|[IVX]{1,5}|[一二三四五六七八九十]{1,3})$/i
+  ];
+  for (const pattern of suffixPatterns) {
+    const matched = pattern.exec(normalizedBase);
+    if (!matched) continue;
+    const head = (matched[1] || '').replace(/[\s·・:：\-–—_]+$/, '').trim();
+    const suffix = matched[2] || '';
+    const number = toArabicNumber(suffix);
+    if (!head || number === null || head.length < 2) continue;
+    // 拉丁字母后缀只认「中文字符 + 罗马数字卷册」，避免把 WiFi 这类词尾当成卷册
+    if (/^[IVX]+$/i.test(suffix) && !/[\u3400-\u4dbf\u4e00-\u9fff]$/.test(head)) continue;
+    // 第一卷通常就是主词条；第二卷起只查带数字的词条，避免拿前作数据填到续作上
+    if (number > 1) {
+      add(`${head}${number}`);
+    } else {
+      add(head);
+      add(`${head}${number}`);
+    }
+  }
+
+  // 括号里可能是别名（酒神（阴阳冕）），排除版本、系列与卷册说明
+  for (const match of original.matchAll(/[（(【\[]([^）)】\]]{2,40})[）)】\]]/g)) {
+    const content = (match[1] || '').trim();
+    if (!content) continue;
+    if (/系列|第[一二三四五六七八九十\d]+[部卷册集篇]|全本|完结|精校|校对|出版|作者|著|合集|全集/.test(content)) {
+      continue;
+    }
+    add(content);
+  }
+
+  return variants;
+}
+
 export function formatDate(timestamp: number | null | undefined): string {
   if (!timestamp) return '—';
   const date = new Date(timestamp);

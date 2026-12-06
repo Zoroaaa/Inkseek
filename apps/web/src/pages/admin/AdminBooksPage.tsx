@@ -2,7 +2,7 @@ import { useEffect, useMemo, useState } from 'react';
 import { Link, useSearchParams } from 'react-router-dom';
 import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query';
 import { Eye, EyeOff, Pencil, RefreshCw, Search, Trash2 } from 'lucide-react';
-import type { BookSummary, BookStatus, CategoryItem } from '@inkseek/shared';
+import type { BookSummary, BookStatus } from '@inkseek/shared';
 import { api, postJson, deleteRequest } from '../../lib/api';
 import { AdminPageHeader, AdminPanel } from '../../components/admin/AdminPage';
 import { Button } from '../../components/ui/Button';
@@ -28,6 +28,18 @@ interface AdminBooksResponse {
   hasMore: boolean;
 }
 
+interface AdminCategory {
+  id: string;
+  name: string;
+  slug: string;
+  book_count?: number;
+}
+
+interface CategoryFilterResponse {
+  categories: AdminCategory[];
+  uncategorizedCount: number;
+}
+
 const PAGE_SIZE = 20;
 
 const STATUS_OPTIONS = [
@@ -49,17 +61,24 @@ export function AdminBooksPage() {
   const q = params.get('q') || '';
   const status = params.get('status') || '';
   const format = params.get('format') || '';
-  const category = params.get('category') || '';
+  const rawCategory = params.get('category') || '';
+  // 旧的「未分类」分类 slug 与合并后的无分类筛选指向同一批书
+  const category = rawCategory === 'weifenlei' ? '__uncategorized__' : rawCategory;
   const page = Math.max(1, Number(params.get('page') || 1));
   const [keyword, setKeyword] = useState(q);
   const [selected, setSelected] = useState<Set<string>>(new Set());
-  const [confirmState, setConfirmState] = useState<{ title: string; message: string; action: () => void } | null>(null);
+  const [confirmState, setConfirmState] = useState<{
+    title: string;
+    message: string;
+    details: string[];
+    action: () => void;
+  } | null>(null);
 
   useEffect(() => setKeyword(q), [q]);
 
   const categories = useQuery({
-    queryKey: ['admin', 'categories'],
-    queryFn: () => api<CategoryItem[]>('/api/admin/categories'),
+    queryKey: ['admin', 'categories', 'book-filter'],
+    queryFn: () => api<CategoryFilterResponse>('/api/admin/categories?include=uncategorized'),
     staleTime: 300_000
   });
 
@@ -106,7 +125,8 @@ export function AdminBooksPage() {
     onSuccess: async () => {
       toast.success('书籍已删除');
       await refresh();
-    }
+    },
+    onError: error => toast.error(error instanceof Error ? error.message : '删除失败')
   });
 
   function update(key: string, value: string) {
@@ -184,12 +204,14 @@ export function AdminBooksPage() {
           </select>
           <select className="input input-sm w-36" value={category} onChange={event => update('category', event.target.value)}>
             <option value="">全部分类</option>
-            <option value="__uncategorized__">未分类（含无分类）</option>
-            {categories.data?.map(item => (
-              <option key={item.id} value={item.slug}>
-                {item.name}（{item.bookCount}）
-              </option>
-            ))}
+            <option value="__uncategorized__">未分类（{categories.data?.uncategorizedCount ?? 0}）</option>
+            {categories.data?.categories
+              .filter(item => item.slug !== 'weifenlei')
+              .map(item => (
+                <option key={item.id} value={item.slug}>
+                  {item.name}（{item.book_count ?? 0}）
+                </option>
+              ))}
           </select>
           {selected.size ? (
             <div className="ml-auto flex flex-wrap items-center gap-1.5 rounded-full bg-ink-900 px-2 py-1 text-paper">
@@ -215,8 +237,13 @@ export function AdminBooksPage() {
                 type="button"
                 onClick={() =>
                   setConfirmState({
-                    title: '批量删除',
-                    message: `确定删除选中的 ${selected.size} 本书？原始文件与封面会一并删除，不可恢复。`,
+                    title: '批量删除书籍',
+                    message: `确定删除选中的 ${selected.size} 本书？删除后无法恢复。`,
+                    details: [
+                      'D1：书籍记录、标签关联、别名、封面候选、补全记录、导入记录、搜索索引、AI 整理关联、读者书架记录',
+                      'R2：原始文件、章节目录与全部分块、全部封面（含候选封面与占位封面）',
+                      '如果只是想下架，请改用「隐藏」或「归档」'
+                    ],
                     action: () => batch.mutate('delete')
                   })
                 }
@@ -327,7 +354,12 @@ export function AdminBooksPage() {
                             onClick={() =>
                               setConfirmState({
                                 title: '删除书籍',
-                                message: `确定删除《${book.title}》？原始文件与封面会一并删除。`,
+                                message: `确定删除《${book.title}》？删除后无法恢复。`,
+                                details: [
+                                  'D1：书籍记录、标签关联、别名、封面候选、补全记录、导入记录、搜索索引、AI 整理关联、读者书架记录',
+                                  'R2：原始文件、章节目录与全部分块、全部封面（含候选封面与占位封面）',
+                                  '如果只是想下架，请改用「隐藏」或「归档」'
+                                ],
                                 action: () => remove.mutate(book.id)
                               })
                             }
@@ -372,7 +404,16 @@ export function AdminBooksPage() {
           </>
         }
       >
-        <p className="text-sm leading-relaxed text-ink-500">{confirmState?.message}</p>
+        <div className="space-y-3">
+          <p className="text-sm leading-relaxed text-ink-500">{confirmState?.message}</p>
+          {confirmState?.details.length ? (
+            <ul className="list-disc space-y-1.5 pl-5 text-[11px] leading-relaxed text-ink-400">
+              {confirmState.details.map(item => (
+                <li key={item}>{item}</li>
+              ))}
+            </ul>
+          ) : null}
+        </div>
       </Modal>
     </div>
   );

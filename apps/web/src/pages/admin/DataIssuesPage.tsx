@@ -27,6 +27,8 @@ interface DataIssueItem {
   issue: string;
   detail: string;
   updatedAt: number;
+  retryable: boolean;
+  retries: number;
 }
 
 interface DataIssuesResponse {
@@ -86,11 +88,13 @@ export function DataIssuesPage() {
         queued: number;
         jobs: number;
         remaining: number;
+        skipped: number;
         action: 're-enrich' | 're-parse';
       }>('/api/admin/data-issues/rerun', { rule: activeRule?.id || rule }),
     onSuccess: async result => {
       const suffix = result.remaining ? `，剩余 ${result.remaining} 本可再次点击` : '';
-      toast.success(`已创建 ${result.jobs} 个重跑任务，共 ${result.queued} 本${suffix}`);
+      const skipped = result.skipped ? `，跳过 ${result.skipped} 本已多次重跑仍无进展的书` : '';
+      toast.success(`已创建 ${result.jobs} 个重跑任务，共 ${result.queued} 本${skipped}${suffix}`);
       await queryClient.invalidateQueries({ queryKey: ['admin'] });
     },
     onError: error => toast.error(error instanceof Error ? error.message : '一键重跑失败')
@@ -256,6 +260,11 @@ export function DataIssuesPage() {
                       </td>
                       <td className="max-w-[320px] text-[11px] text-ink-500">
                         <span className="line-clamp-2">{item.detail}</span>
+                        {!item.retryable ? (
+                          <span className="ml-1 inline-block rounded bg-amber-100 px-1.5 py-0.5 text-[10px] text-amber-700">
+                            跳过一键重跑
+                          </span>
+                        ) : null}
                       </td>
                       <td className="whitespace-nowrap text-[11px] text-ink-300">
                         {new Date(item.updatedAt).toLocaleString()}

@@ -308,6 +308,7 @@ export async function processStorageCleanupJob(
         env.DB.prepare('DELETE FROM import_items WHERE book_id = ?').bind(row.id),
         env.DB.prepare('DELETE FROM book_search WHERE book_id = ?').bind(row.id),
         env.DB.prepare('DELETE FROM ai_audit_findings WHERE book_id = ?').bind(row.id),
+        env.DB.prepare('DELETE FROM user_bookshelf WHERE book_id = ?').bind(row.id),
         env.DB.prepare('DELETE FROM books WHERE id = ?').bind(row.id)
       ]);
       cleaned += 1;

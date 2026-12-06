@@ -18,6 +18,8 @@ export interface AiFilenameResult {
   title: string;
   author: string;
   aliases: string[];
+  /** 书名含拼音缩写、错字或注记时给出的规范检索词，仅用于可信源检索，不直接写入书名。 */
+  searchTitles: string[];
   category: string;
   tags: string[];
   edition: string;
@@ -405,8 +407,9 @@ export async function parseFilenameWithAi(
 ${input.sample.slice(0, 2400)}
 
 请输出 JSON：
-{"title":"书名","author":"作者或空字符串","aliases":["别名"],"category":"分类","tags":["标签"],"edition":"版本说明或空字符串","serialStatus":"completed|ongoing|unknown","confidence":0.0}
+{"title":"书名","author":"作者或空字符串","aliases":["别名"],"searchTitles":["规范检索词"],"category":"分类","tags":["标签"],"edition":"版本说明或空字符串","serialStatus":"completed|ongoing|unknown","confidence":0.0}
 要求：title 必填，以文件名中的书名为准；author、分类、标签等字段只在文件名或正文开头明确写出时填写，没有明确写出就留空，禁止猜测或编造；confidence 表示你对识别结果的置信度。
+searchTitles 仅用于可信源检索：当书名包含拼音首字母缩写、错字、拆字、乱码或多余注记（例如「海贼王之mcgs」→「海贼王之母巢果实」，「全 z 法 s」→「全职法师」），请给出 1-3 个最可能的规范书名；没有把握就留空数组。searchTitles 不会直接写入书名，只有可信源校验通过后才会采用可信源书名。
 edition 只在文件名/正文明确出现版本标记时填写，统一为：精校版、未删减版、修订版、典藏版、插图版、彩图版、完整版；没有则空字符串，不要猜测。`
     }
   ];
@@ -423,6 +426,9 @@ edition 只在文件名/正文明确出现版本标记时填写，统一为：�
       title: collapseCjkSpaces(raw.title.trim()).slice(0, 120),
       author: collapseCjkSpaces(typeof raw.author === 'string' ? raw.author.trim() : '').slice(0, 80),
       aliases: toStringArray(raw.aliases, 5),
+      searchTitles: toStringArray(raw.searchTitles, 5)
+        .map(title => collapseCjkSpaces(title).slice(0, 120))
+        .filter(title => title.length >= 2),
       category: resolveCategory(category, input.categories),
       tags: toStringArray(raw.tags, 6).filter(tag => allowedTags.includes(tag)),
       edition: normalizeEdition(typeof raw.edition === 'string' ? raw.edition : ''),
