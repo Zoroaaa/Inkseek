@@ -511,9 +511,9 @@ export function SourcesPage() {
               <div className="rounded-xl border border-ink-900/10 bg-white/45 p-4">
                 <div className="flex items-start justify-between gap-3">
                   <div>
-                    <h3 className="text-sm font-semibold text-ink-900">归档 / 合并书籍文件</h3>
+                    <h3 className="text-sm font-semibold text-ink-900">归档 / 合并书籍</h3>
                     <p className="mt-1 text-[11px] leading-relaxed text-ink-300">
-                      合并只归档源书，不会删除原文、章节分块与封面。清理后 D1 记录保留，但无法直接恢复原文。
+                      合并只归档源书，不会自动删除原文、章节分块与封面。清理会一并删除这些 R2 对象和 D1 中的书籍及关联记录。
                     </p>
                   </div>
                   <span className="badge badge-accent">{archivedBooks} 本</span>
@@ -526,7 +526,7 @@ export function SourcesPage() {
                   disabled={!archivedBooks}
                   onClick={() => setCleanupOpen(true)}
                 >
-                  <Trash2 className="h-3.5 w-3.5" /> 清理归档文件
+                  <Trash2 className="h-3.5 w-3.5" /> 彻底清理归档书籍
                 </Button>
               </div>
 
@@ -578,7 +578,7 @@ export function SourcesPage() {
 
           <AdminPanel title="清理前提醒">
             <p className="text-[11px] leading-relaxed text-ink-500">
-              清理操作不可撤销。建议先执行一次「扫描存储」确认清单；合并重复书后先跑「清理归档文件」，再跑「清理孤儿对象」。
+              清理操作不可撤销。建议先执行一次「扫描存储」确认清单；合并重复书后先跑「彻底清理归档书籍」，再跑「清理孤儿对象」。
               当前在用书籍的章节分块不会被清理，这是正常的二次存储。
             </p>
           </AdminPanel>
@@ -676,8 +676,8 @@ export function SourcesPage() {
       <Modal
         open={cleanupOpen}
         onOpenChange={setCleanupOpen}
-        title="清理归档/合并书籍的 R2 文件"
-        description="此操作不可撤销，但 D1 中的归档记录会保留。"
+        title="彻底清理归档/合并书籍"
+        description="此操作不可撤销，会同时删除 R2 文件与 D1 中的书籍及关联记录。"
         footer={
           <>
             <Button variant="ghost" size="sm" onClick={() => setCleanupOpen(false)}>取消</Button>
@@ -689,10 +689,11 @@ export function SourcesPage() {
       >
         <div className="space-y-3 text-xs leading-relaxed text-ink-500">
           <p>
-            将删除 <b className="text-ink-900">{archivedBooks}</b> 本归档/合并书籍的原始文件、章节分块与封面，
-            原文约 <b className="text-ink-900">{formatFileSize(archivedBytes)}</b>。
+            将彻底删除 <b className="text-ink-900">{archivedBooks}</b> 本归档/合并书籍的原始文件、章节分块、封面，
+            以及 D1 中的书籍记录和标签、别名、封面候选、补全记录、导入记录等关联数据，原文约{' '}
+            <b className="text-ink-900">{formatFileSize(archivedBytes)}</b>。
           </p>
-          <p>清理后这些书无法直接恢复原文或封面；如果以后需要，只能重新导入。</p>
+          <p>清理后这些书不会再出现在管理后台，如果以后需要，只能重新导入。</p>
           <p>任务在后台分批执行，可在任务中心查看进度；处理完仍有剩余会自动继续。</p>
         </div>
       </Modal>

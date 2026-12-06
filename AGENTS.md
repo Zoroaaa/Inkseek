@@ -83,7 +83,7 @@ integrations/atlas/  Atlas 聚合搜索接入资料
 
 ### 后台能力模块
 
-- 存储源：`storage_sources` 保存 S3 兼容源，AK/SK 必须加密；`s3_scan` 任务按游标增量扫描，外部请求统一经过 `external_throttle` 控制并发。存储盘点 `storage_inventory` 是只读快照，孤儿清理只删除 D1 未引用的对象，归档清理只删除已归档/合并书籍的 R2 对象。
+- 存储源：`storage_sources` 保存 S3 兼容源，AK/SK 必须加密；`s3_scan` 任务按游标增量扫描，外部请求统一经过 `external_throttle` 控制并发。存储盘点 `storage_inventory` 是只读快照，孤儿清理只删除 D1 未引用的对象，归档清理会彻底删除已归档/合并书籍的 R2 对象（原文、章节分块、封面）以及 D1 书籍记录和标签、别名、封面候选、补全、导入、搜索索引、AI 审计关联数据。
 - AI 整理/查重：`ai_audit_runs` / `ai_audit_findings` 保存审计结果；先按规则分组，规则不确定时再调用 AI；合并只归档源书，不转移原始文件，AI 结论需人工确认后执行。
 - 自动补全：cron 每 15 分钟检查一次，按后台配置的间隔与批量取「已解析但从未补全」的书；调度前先写 `auto_enrich_last_run` 占位，保证多实例幂等。
 - 导入批次：`import_batches` 聚合一次上传；批次发布、归档与重试失败必须保持导入记录和书籍状态一致，不能绕过章节数校验。

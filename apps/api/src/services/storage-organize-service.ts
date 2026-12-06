@@ -271,7 +271,7 @@ export async function processOrganizeJob(
 const CLEANUP_BATCH_SIZE = 30;
 
 /**
- * 清理已归档/合并书籍在 R2 中的原文、章节分块与封面，保留 D1 记录。
+ * 彻底清理已归档/合并书籍：删除 R2 中的原文、章节分块与封面，并清理 D1 书籍及各关联表记录。
  * 合并只归档不删文件，长期会占大量空间；该任务按 id 游标分批执行，避免单次超时。
  */
 export async function processStorageCleanupJob(
@@ -281,7 +281,6 @@ export async function processStorageCleanupJob(
   const rows = await env.DB.prepare(
     `SELECT id, file_key, cover_key FROM books
      WHERE (merged_into IS NOT NULL OR status = 'archived')
-       AND (file_key IS NOT NULL OR cover_key IS NOT NULL)
        AND id > ?
      ORDER BY id ASC LIMIT ?`
   )
@@ -300,14 +299,17 @@ export async function processStorageCleanupJob(
       }
       await deleteR2Prefix(env.MEDIA_PRIVATE, `derived/${row.id}/`);
       await deleteR2Prefix(env.MEDIA_PUBLIC, `covers/${row.id}/`);
-      await env.DB.prepare('DELETE FROM cover_candidates WHERE book_id = ?').bind(row.id).run();
-      await updateBookRow(env.DB, row.id, {
-        file_key: null,
-        file_size: 0,
-        cover_key: null,
-        cover_source: null,
-        updated_at: Date.now()
-      });
+      // D1 关联数据与书籍记录显式清理（不依赖外键级联）
+      await env.DB.batch([
+        env.DB.prepare('DELETE FROM book_tags WHERE book_id = ?').bind(row.id),
+        env.DB.prepare('DELETE FROM book_aliases WHERE book_id = ?').bind(row.id),
+        env.DB.prepare('DELETE FROM cover_candidates WHERE book_id = ?').bind(row.id),
+        env.DB.prepare('DELETE FROM enrichment_runs WHERE book_id = ?').bind(row.id),
+        env.DB.prepare('DELETE FROM import_items WHERE book_id = ?').bind(row.id),
+        env.DB.prepare('DELETE FROM book_search WHERE book_id = ?').bind(row.id),
+        env.DB.prepare('DELETE FROM ai_audit_findings WHERE book_id = ?').bind(row.id),
+        env.DB.prepare('DELETE FROM books WHERE id = ?').bind(row.id)
+      ]);
       cleaned += 1;
     } catch (error) {
       console.error('[inkseek] storage cleanup failed', {
