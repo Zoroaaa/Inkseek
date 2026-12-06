@@ -4,11 +4,11 @@ import { persist } from 'zustand/middleware';
 interface ReaderState {
   fontSize: number;
   lineHeight: number;
-  theme: 'paper' | 'light' | 'dark';
+  theme: 'paper' | 'light' | 'sepia' | 'dark';
   progress: Record<string, number>;
   setFontSize: (value: number) => void;
   setLineHeight: (value: number) => void;
-  setTheme: (value: 'paper' | 'light' | 'dark') => void;
+  setTheme: (value: 'paper' | 'light' | 'sepia' | 'dark') => void;
   saveProgress: (bookId: string, chapter: number) => void;
 }
 

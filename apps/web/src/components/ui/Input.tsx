@@ -11,7 +11,7 @@ export function Textarea({ className, ...props }: TextareaHTMLAttributes<HTMLTex
 
 export function Select({ className, children, ...props }: SelectHTMLAttributes<HTMLSelectElement>) {
   return (
-    <select className={cn('input appearance-none pr-9', className)} {...props}>
+    <select className={cn('input select-arrow appearance-none pr-9', className)} {...props}>
       {children}
     </select>
   );

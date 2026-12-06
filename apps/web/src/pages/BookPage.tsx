@@ -91,6 +91,9 @@ export function BookPage() {
             <img
               src={data.coverUrl || FALLBACK}
               alt={`${data.title}封面`}
+              width={240}
+              height={320}
+              decoding="async"
               className="aspect-[3/4] w-full object-cover"
               onError={event => {
                 const target = event.currentTarget;

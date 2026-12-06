@@ -6,15 +6,16 @@ import { PublicLayout } from './components/layout/PublicLayout';
 import { AdminLayout } from './components/layout/AdminLayout';
 import { useAuthStatus } from './hooks/useAuth';
 import { HomePage } from './pages/HomePage';
-import { SearchPage } from './pages/SearchPage';
-import { BookPage } from './pages/BookPage';
-import { ReaderPage } from './pages/ReaderPage';
-import { CategoryPage } from './pages/CategoryPage';
-import { TagPage } from './pages/TagPage';
-import { AuthorPage } from './pages/AuthorPage';
-import { RankPage } from './pages/RankPage';
-import { AboutPage } from './pages/AboutPage';
-import { NotFoundPage } from './pages/NotFoundPage';
+
+const SearchPage = lazy(() => import('./pages/SearchPage').then(module => ({ default: module.SearchPage })));
+const BookPage = lazy(() => import('./pages/BookPage').then(module => ({ default: module.BookPage })));
+const ReaderPage = lazy(() => import('./pages/ReaderPage').then(module => ({ default: module.ReaderPage })));
+const CategoryPage = lazy(() => import('./pages/CategoryPage').then(module => ({ default: module.CategoryPage })));
+const TagPage = lazy(() => import('./pages/TagPage').then(module => ({ default: module.TagPage })));
+const AuthorPage = lazy(() => import('./pages/AuthorPage').then(module => ({ default: module.AuthorPage })));
+const RankPage = lazy(() => import('./pages/RankPage').then(module => ({ default: module.RankPage })));
+const AboutPage = lazy(() => import('./pages/AboutPage').then(module => ({ default: module.AboutPage })));
+const NotFoundPage = lazy(() => import('./pages/NotFoundPage').then(module => ({ default: module.NotFoundPage })));
 
 const AdminLoginPage = lazy(() =>
   import('./pages/admin/AdminLoginPage').then(module => ({ default: module.AdminLoginPage }))
@@ -56,6 +57,20 @@ const AiAuditPage = lazy(() =>
 );
 const HelpPage = lazy(() => import('./pages/admin/HelpPage').then(module => ({ default: module.HelpPage })));
 
+function Page({ children }: { children: ReactNode }) {
+  return (
+    <Suspense
+      fallback={
+        <div className="grid min-h-screen place-items-center">
+          <LoadingBlock label="正在加载页面" />
+        </div>
+      }
+    >
+      {children}
+    </Suspense>
+  );
+}
+
 function Standalone({ children }: { children: ReactNode }) {
   return (
     <Suspense
@@ -74,7 +89,7 @@ function AdminGuard({ children }: { children: ReactNode }) {
   const auth = useAuthStatus();
   if (auth.isLoading) {
     return (
-      <div className="flex min-h-screen items-center justify-center bg-[#f4efe3]">
+      <div className="flex min-h-screen items-center justify-center bg-paper-deep">
         <LoadingBlock label="正在验证登录状态" />
       </div>
     );
@@ -101,7 +116,14 @@ const router = createBrowserRouter([
     ]
   },
   // 阅读页使用独立布局，不显示站点页头与页脚
-  { path: '/read/:id/:chapter', element: <ReaderPage /> },
+  {
+    path: '/read/:id/:chapter',
+    element: (
+      <Page>
+        <ReaderPage />
+      </Page>
+    )
+  },
   { path: '/admin/login', element: <Standalone><AdminLoginPage /></Standalone> },
   { path: '/admin/setup', element: <Standalone><AdminSetupPage /></Standalone> },
   {

@@ -2,6 +2,7 @@ import { Hono } from 'hono';
 import { AppError } from '@inkseek/shared';
 import { searchQuerySchema } from '@inkseek/shared';
 import type { AppEnv } from '../types';
+import { edgeCache } from '../lib/cache';
 import { ok } from '../lib/response';
 import { parseQuery, parseIntParam } from '../lib/validation';
 import { detectEdition } from '../lib/edition';
@@ -23,6 +24,23 @@ import {
 } from '../services/search-service';
 
 export const publicRoutes = new Hono<AppEnv>();
+
+// 公开读接口走边缘缓存；搜索只在无关键词（列表/分类/标签浏览）时缓存，避免参数空间爆炸。
+publicRoutes.use('/site', edgeCache(300));
+publicRoutes.use('/home', edgeCache(60));
+publicRoutes.use('/categories', edgeCache(300));
+publicRoutes.use('/categories/:slug', edgeCache(120));
+publicRoutes.use('/tags', edgeCache(300));
+publicRoutes.use('/tags/:slug', edgeCache(120));
+publicRoutes.use('/authors/:id', edgeCache(300));
+publicRoutes.use('/rank', edgeCache(60));
+publicRoutes.use('/books/:id', edgeCache(120));
+publicRoutes.use('/books/:id/chapters', edgeCache(60));
+publicRoutes.use('/books/:id/chapters/:index', edgeCache(300));
+publicRoutes.use(
+  '/search',
+  edgeCache(60, { cacheable: url => !(url.searchParams.get('q') || '').trim() })
+);
 
 async function requirePublishedBook(env: AppEnv['Bindings'], id: string) {
   const book = await getBookRow(env.DB, id);

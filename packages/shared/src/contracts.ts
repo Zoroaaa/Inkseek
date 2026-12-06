@@ -139,7 +139,6 @@ export interface SearchResult {
 }
 
 export interface HomePayload {
-  stats: { books: number; authors: number; chapters: number; words: number };
   categories: CategoryItem[];
   latest: BookSummary[];
   popular: BookSummary[];

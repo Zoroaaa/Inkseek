@@ -9,12 +9,12 @@ import {
   ChevronRight,
   List,
   Minus,
-  Plus,
-  X
+  Plus
 } from 'lucide-react';
 import type { BookDetail, ChapterListPayload } from '@inkseek/shared';
 import { api } from '../lib/api';
 import { useReaderStore } from '../stores/reader';
+import { Drawer } from '../components/ui/Drawer';
 import { Pagination } from '../components/ui/Pagination';
 import { ErrorState, LoadingBlock } from '../components/ui/State';
 import { cn } from '../lib/cn';
@@ -121,8 +121,7 @@ export function ReaderPage() {
     return () => window.clearTimeout(timer);
   }, [tocOpen, index, tocChaptersQuery.data]);
 
-  const themeClass =
-    theme === 'dark' ? 'reader-dark' : theme === 'light' ? 'bg-[#fcfbf8] text-ink-900' : 'bg-transparent text-ink-900';
+  const themeClass = theme === 'paper' ? '' : `reader-${theme}`;
 
   if (bookQuery.isLoading || chapterQuery.isLoading) {
     return <LoadingBlock label="正在载入章节" />;
@@ -197,12 +196,13 @@ export function ReaderPage() {
               {[
                 { value: 'paper', label: '纸色' },
                 { value: 'light', label: '明亮' },
+                { value: 'sepia', label: '护眼' },
                 { value: 'dark', label: '夜间' }
               ].map(item => (
                 <button
                   key={item.value}
                   type="button"
-                  onClick={() => setTheme(item.value as 'paper' | 'light' | 'dark')}
+                  onClick={() => setTheme(item.value as 'paper' | 'light' | 'sepia' | 'dark')}
                   className={cn(
                     'rounded-full px-2.5 py-1',
                     theme === item.value ? 'bg-ink-900 text-paper' : 'border border-ink-900/15'
@@ -218,7 +218,7 @@ export function ReaderPage() {
       </div>
 
       <article className="container-page py-10">
-        <div className="mx-auto max-w-3xl">
+        <div className="mx-auto max-w-[38em]">
           <h1 className="display text-2xl font-bold sm:text-3xl">{data.title}</h1>
           <div
             className="reader-content mt-8"
@@ -253,82 +253,69 @@ export function ReaderPage() {
         </div>
       </article>
 
-      {tocOpen ? (
-        <div className="fixed inset-0 z-50">
-          <button
-            type="button"
-            className="absolute inset-0 bg-ink-950/45 backdrop-blur-[2px]"
-            onClick={() => setTocOpen(false)}
-            aria-label="关闭目录"
+      <Drawer
+        open={tocOpen}
+        onOpenChange={setTocOpen}
+        title={book.title}
+        description="目录"
+        contentClassName={themeClass}
+      >
+        <div className="border-b border-ink-900/10 px-4 py-3">
+          <input
+            value={tocQuery}
+            onChange={event => setTocQuery(event.target.value)}
+            placeholder="搜索章节标题"
+            className="input input-sm w-full"
+            aria-label="搜索章节标题"
           />
-          <aside className="absolute inset-y-0 right-0 flex w-[86vw] max-w-sm flex-col border-l border-ink-900/10 bg-paper text-ink-900 shadow-lift">
-            <div className="flex items-center justify-between border-b border-ink-900/10 px-5 py-4">
-              <div>
-                <p className="text-[10px] uppercase tracking-[0.2em] text-ink-300">Contents</p>
-                <p className="display mt-0.5 text-lg font-bold">{book.title}</p>
-              </div>
-              <button type="button" className="btn-icon h-8 w-8" onClick={() => setTocOpen(false)} aria-label="关闭">
-                <X className="h-4 w-4" />
-              </button>
-            </div>
-            <div className="border-b border-ink-900/10 px-4 py-3">
-              <input
-                value={tocQuery}
-                onChange={event => setTocQuery(event.target.value)}
-                placeholder="搜索章节标题"
-                className="input input-sm w-full"
-                aria-label="搜索章节标题"
-              />
-              <p className="mt-2 text-[10px] text-ink-300">
-                {tocKeyword
-                  ? `匹配 ${tocChaptersQuery.data?.total ?? 0} 章`
-                  : `共 ${tocChaptersQuery.data?.chapterCount ?? book.chapterCount} 章`}
-              </p>
-            </div>
-            <div className="scrollbar-thin flex-1 overflow-y-auto px-3 py-2">
-              {tocChaptersQuery.isLoading ? (
-                <p className="py-8 text-center text-xs text-ink-300">正在载入目录…</p>
-              ) : null}
-              {tocChapters.map(chapter => (
-                <button
-                  key={chapter.index}
-                  id={`toc-chapter-${chapter.index}`}
-                  type="button"
-                  onClick={() => {
-                    setTocOpen(false);
-                    navigate(`/read/${book.id}/${chapter.index}`);
-                  }}
-                  className={cn(
-                    'flex w-full items-center justify-between gap-3 rounded-lg px-3 py-2 text-left text-sm transition',
-                    chapter.index === index ? 'bg-ink-900 text-paper' : 'hover:bg-ink-900/5'
-                  )}
-                >
-                  <span className="line-clamp-1">{chapter.title}</span>
-                  <ChevronRight className="h-3 w-3 shrink-0 opacity-50" />
-                </button>
-              ))}
-              {!tocChaptersQuery.isLoading && !tocChapters.length ? (
-                <p className="py-8 text-center text-xs text-ink-300">
-                  {tocKeyword ? '没有匹配的章节' : '章节还未解析完成'}
-                </p>
-              ) : null}
-            </div>
-            {tocChaptersQuery.data && tocChaptersQuery.data.total > TOC_PAGE_SIZE ? (
-              <div className="border-t border-ink-900/10 px-3 py-3">
-                <Pagination
-                  page={tocPage}
-                  pageSize={TOC_PAGE_SIZE}
-                  total={tocChaptersQuery.data.total}
-                  onChange={setTocPage}
-                  showEdges
-                  showJump
-                  windowSize={3}
-                />
-              </div>
-            ) : null}
-          </aside>
+          <p className="mt-2 text-[10px] text-ink-300">
+            {tocKeyword
+              ? `匹配 ${tocChaptersQuery.data?.total ?? 0} 章`
+              : `共 ${tocChaptersQuery.data?.chapterCount ?? book.chapterCount} 章`}
+          </p>
         </div>
-      ) : null}
+        <div className="scrollbar-thin flex-1 overflow-y-auto px-3 py-2">
+          {tocChaptersQuery.isLoading ? (
+            <p className="py-8 text-center text-xs text-ink-300">正在载入目录…</p>
+          ) : null}
+          {tocChapters.map(chapter => (
+            <button
+              key={chapter.index}
+              id={`toc-chapter-${chapter.index}`}
+              type="button"
+              onClick={() => {
+                setTocOpen(false);
+                navigate(`/read/${book.id}/${chapter.index}`);
+              }}
+              className={cn(
+                'flex w-full items-center justify-between gap-3 rounded-lg px-3 py-2 text-left text-sm transition',
+                chapter.index === index ? 'bg-ink-900 text-paper' : 'hover:bg-ink-900/5'
+              )}
+            >
+              <span className="line-clamp-1">{chapter.title}</span>
+              <ChevronRight className="h-3 w-3 shrink-0 opacity-50" />
+            </button>
+          ))}
+          {!tocChaptersQuery.isLoading && !tocChapters.length ? (
+            <p className="py-8 text-center text-xs text-ink-300">
+              {tocKeyword ? '没有匹配的章节' : '章节还未解析完成'}
+            </p>
+          ) : null}
+        </div>
+        {tocChaptersQuery.data && tocChaptersQuery.data.total > TOC_PAGE_SIZE ? (
+          <div className="border-t border-ink-900/10 px-3 py-3">
+            <Pagination
+              page={tocPage}
+              pageSize={TOC_PAGE_SIZE}
+              total={tocChaptersQuery.data.total}
+              onChange={setTocPage}
+              showEdges
+              showJump
+              windowSize={3}
+            />
+          </div>
+        ) : null}
+      </Drawer>
     </div>
   );
 }

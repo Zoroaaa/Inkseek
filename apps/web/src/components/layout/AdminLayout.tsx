@@ -51,7 +51,7 @@ export function AdminLayout() {
   }
 
   return (
-    <div className="flex min-h-screen bg-[#f4efe3]">
+    <div className="flex min-h-screen bg-paper-deep">
       <aside className="hidden w-60 shrink-0 flex-col border-r border-ink-900/10 bg-paper lg:flex">
         <div className="px-5 py-6">
           <NavLink to="/" className="flex items-center gap-2.5">

@@ -8,7 +8,8 @@ export default {
         paper: {
           DEFAULT: '#faf6ec',
           2: '#f2ead9',
-          3: '#e7dcc5'
+          3: '#e7dcc5',
+          deep: '#f4efe3'
         },
         ink: {
           950: '#0b1426',

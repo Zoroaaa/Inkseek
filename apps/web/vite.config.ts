@@ -15,6 +15,20 @@ export default defineConfig({
   },
   build: {
     outDir: 'dist',
-    sourcemap: false
+    sourcemap: false,
+    rollupOptions: {
+      output: {
+        // 把长期不变的依赖拆出主包，公开页路由懒加载后首屏只需 react/query 基础块。
+        manualChunks(id) {
+          if (!id.includes('node_modules')) return undefined;
+          if (id.includes('react-router') || id.includes('/react/') || id.includes('/react-dom/') || id.includes('scheduler')) {
+            return 'react';
+          }
+          if (id.includes('@tanstack')) return 'query';
+          if (id.includes('lucide-react')) return 'icons';
+          return undefined;
+        }
+      }
+    }
   }
 });

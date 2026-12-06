@@ -1,9 +1,10 @@
 import type { BookSummary, CategoryItem, HomePayload, SearchResult, TagItem } from '@inkseek/shared';
 import type { Env } from '../types';
 import { getSettings, getPublicSettings, settingBool } from '../repositories/settings';
-import { getBookTotals, rowToSummary } from '../repositories/books';
+import { rowToSummary } from '../repositories/books';
 import {
   listPublished,
+  listRandomPublished,
   searchBooks,
   suggestions,
   searchLike,
@@ -34,16 +35,14 @@ export async function doSearch(env: Env, params: SearchParams): Promise<SearchRe
 }
 
 export async function homePayload(env: Env): Promise<HomePayload> {
-  const [totals, categories, latest, popular, random, publicSettings] = await Promise.all([
-    getBookTotals(env.DB),
+  const [categories, latest, popular, random, publicSettings] = await Promise.all([
     listCategories(env.DB, true),
     listPublished(env.DB, 'latest', 12),
     listPublished(env.DB, 'popular', 12),
-    listPublished(env.DB, 'random', 8),
+    listRandomPublished(env.DB, 8),
     getPublicSettings(env.DB)
   ]);
   return {
-    stats: { books: totals.books, authors: totals.authors, chapters: totals.chapters, words: totals.words },
     categories: categories
       .filter(category => (category.book_count || 0) > 0)
       .map<CategoryItem>(category => ({

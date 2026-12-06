@@ -16,9 +16,12 @@ function HeroBooks({ books }: { books: HomePayload['latest'] }) {
     ? ['left-1/2 -translate-x-1/2 rotate-2 top-12']
     : ['-rotate-6 left-2 top-14', 'rotate-3 left-1/2 -translate-x-1/2 top-0', 'rotate-12 right-0 top-24'];
   return (
-    <div className="relative hidden h-[430px] lg:block" aria-hidden="true">
+    <div className="relative hidden h-[430px] lg:block">
       {books.length >= 2 ? (
-        <div className="absolute left-1/2 top-1/2 h-[360px] w-[250px] -translate-x-1/2 -translate-y-1/2 rounded-[28px] border border-ink-900/10 bg-white/30" />
+        <div
+          className="absolute left-1/2 top-1/2 h-[360px] w-[250px] -translate-x-1/2 -translate-y-1/2 rounded-[28px] border border-ink-900/10 bg-white/30"
+          aria-hidden="true"
+        />
       ) : null}
       {books.slice(0, 3).map((book, index) => {
         return (
@@ -32,6 +35,9 @@ function HeroBooks({ books }: { books: HomePayload['latest'] }) {
               <img
                 src={book.coverUrl || FALLBACK}
                 alt={book.title}
+                width={190}
+                height={253}
+                decoding="async"
                 className="h-full w-full object-cover"
                 onError={event => {
                   const target = event.currentTarget;
@@ -108,7 +114,7 @@ export function HomePage() {
       ) : null}
 
       {isLoading ? (
-        <div className="container-page mt-12 grid grid-cols-2 gap-6 sm:grid-cols-3 lg:grid-cols-6">
+        <div className="container-page mt-12 grid grid-cols-2 gap-6 sm:grid-cols-3 md:grid-cols-4 lg:grid-cols-6">
           {Array.from({ length: 6 }).map((_, index) => (
             <div key={index} className="aspect-[3/4] rounded-2xl skeleton" />
           ))}

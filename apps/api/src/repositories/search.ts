@@ -1,5 +1,5 @@
 import type { BookRow } from './books';
-import { BOOK_SELECT } from './books-select';
+import { BOOK_SELECT, BOOK_SELECT_FIELDS, BOOK_SELECT_FROM } from './books-select';
 import { planQuery } from '../lib/search-tokens';
 import { escapeLike } from '../lib/validation';
 
@@ -56,10 +56,7 @@ async function searchFts(db: D1Database, params: SearchParams, ftsQuery: string)
   const rows = await db
     .prepare(
       `${cte}
-       SELECT b.*, a.name AS author_name, c.name AS category_name,
-         (SELECT group_concat(t.name, '|') FROM book_tags bt JOIN tags t ON t.id = bt.tag_id WHERE bt.book_id = b.id) AS tag_names,
-         (SELECT group_concat(ba.alias, '|') FROM book_aliases ba WHERE ba.book_id = b.id) AS alias_names,
-         m.rank
+       SELECT ${BOOK_SELECT_FIELDS}, m.rank, COUNT(*) OVER() AS total_count
        FROM matched m
        JOIN books b ON b.id = m.book_id
        LEFT JOIN authors a ON a.id = b.author_id
@@ -69,7 +66,12 @@ async function searchFts(db: D1Database, params: SearchParams, ftsQuery: string)
        LIMIT ? OFFSET ?`
     )
     .bind(ftsQuery, ...filters.bindings, params.pageSize, (params.page - 1) * params.pageSize)
-    .all<BookRow>();
+    .all<BookRow & { total_count?: number }>();
+
+  const first = rows.results[0];
+  if (first) return { rows: rows.results, total: first.total_count ?? rows.results.length };
+  // 只有翻到空页时才补 COUNT，避免常见请求多一次 D1 往返
+  if (params.page === 1) return { rows: rows.results, total: 0 };
 
   const count = await db
     .prepare(
@@ -109,9 +111,19 @@ export async function searchLike(db: D1Database, params: SearchParams): Promise<
           : 'b.views DESC, b.published_at DESC';
 
   const rows = await db
-    .prepare(`${BOOK_SELECT} WHERE ${where} ORDER BY ${order} LIMIT ? OFFSET ?`)
+    .prepare(
+      `SELECT ${BOOK_SELECT_FIELDS}, COUNT(*) OVER() AS total_count
+       ${BOOK_SELECT_FROM}
+       WHERE ${where}
+       ORDER BY ${order}
+       LIMIT ? OFFSET ?`
+    )
     .bind(...bindings, params.pageSize, (params.page - 1) * params.pageSize)
-    .all<BookRow>();
+    .all<BookRow & { total_count?: number }>();
+
+  const first = rows.results[0];
+  if (first) return { rows: rows.results, total: first.total_count ?? rows.results.length };
+  if (params.page === 1) return { rows: rows.results, total: 0 };
 
   const count = await db
     .prepare(
@@ -157,29 +169,56 @@ export async function listPublishedForSync(
     bindings.push(updatedSince);
   }
   const whereSql = where.join(' AND ');
+  const rows = await db
+    .prepare(
+      `SELECT ${BOOK_SELECT_FIELDS}, COUNT(*) OVER() AS total_count
+       ${BOOK_SELECT_FROM}
+       WHERE ${whereSql}
+       ORDER BY b.updated_at ASC, b.id ASC
+       LIMIT ? OFFSET ?`
+    )
+    .bind(...bindings, pageSize, (page - 1) * pageSize)
+    .all<BookRow & { total_count?: number }>();
+
+  const first = rows.results[0];
+  if (first) return { rows: rows.results, total: first.total_count ?? rows.results.length };
+  if (page === 1) return { rows: rows.results, total: 0 };
+
   const count = await db
     .prepare(`SELECT COUNT(*) AS count FROM books b WHERE ${whereSql}`)
     .bind(...bindings)
     .first<{ count: number }>();
-  const rows = await db
-    .prepare(`${BOOK_SELECT} WHERE ${whereSql} ORDER BY b.updated_at ASC, b.id ASC LIMIT ? OFFSET ?`)
-    .bind(...bindings, pageSize, (page - 1) * pageSize)
-    .all<BookRow>();
   return { rows: rows.results, total: count?.count ?? 0 };
 }
 
 export async function listPublished(
   db: D1Database,
-  sort: 'latest' | 'popular' | 'random',
+  sort: 'latest' | 'popular',
   limit: number
 ): Promise<BookRow[]> {
-  const order =
-    sort === 'latest' ? 'b.published_at DESC' : sort === 'popular' ? 'b.views DESC' : 'RANDOM()';
+  const order = sort === 'latest' ? 'b.published_at DESC' : 'b.views DESC';
   const rows = await db
     .prepare(
       `${BOOK_SELECT} WHERE b.status = 'published' AND b.merged_into IS NULL ORDER BY ${order} LIMIT ?`
     )
     .bind(limit)
+    .all<BookRow>();
+  return rows.results;
+}
+
+/** 随机推荐：先取总数再随机 OFFSET，避免 ORDER BY RANDOM() 的全表排序。 */
+export async function listRandomPublished(db: D1Database, limit: number): Promise<BookRow[]> {
+  const total = await db
+    .prepare("SELECT COUNT(*) AS count FROM books WHERE status = 'published' AND merged_into IS NULL")
+    .first<{ count: number }>();
+  const count = total?.count ?? 0;
+  if (!count) return [];
+  const offset = Math.floor(Math.random() * (Math.max(0, count - limit) + 1));
+  const rows = await db
+    .prepare(
+      `${BOOK_SELECT} WHERE b.status = 'published' AND b.merged_into IS NULL ORDER BY b.id LIMIT ? OFFSET ?`
+    )
+    .bind(limit, offset)
     .all<BookRow>();
   return rows.results;
 }
@@ -190,12 +229,27 @@ export async function suggestions(
   limit = 8
 ): Promise<Array<{ type: 'book' | 'author'; text: string; slug: string }>> {
   const like = `%${escapeLike(keyword)}%`;
-  const books = await db
-    .prepare(
-      "SELECT title AS text, id AS slug FROM books WHERE status='published' AND title LIKE ? ESCAPE '\\' ORDER BY views DESC LIMIT ?"
-    )
-    .bind(like, limit)
-    .all<{ text: string; slug: string }>();
+  const plan = planQuery(keyword);
+  const books =
+    plan.mode === 'fts'
+      ? await db
+          .prepare(
+            `SELECT b.title AS text, b.id AS slug
+             FROM book_search
+             JOIN books b ON b.id = book_search.book_id
+             WHERE book_search.tokens MATCH ?
+               AND b.status = 'published' AND b.merged_into IS NULL
+             ORDER BY bm25(book_search), b.views DESC
+             LIMIT ?`
+          )
+          .bind(plan.ftsQuery, limit)
+          .all<{ text: string; slug: string }>()
+      : await db
+          .prepare(
+            "SELECT title AS text, id AS slug FROM books WHERE status='published' AND merged_into IS NULL AND title LIKE ? ESCAPE '\\' ORDER BY views DESC LIMIT ?"
+          )
+          .bind(like, limit)
+          .all<{ text: string; slug: string }>();
   const authors = await db
     .prepare(
       "SELECT a.name AS text, a.id AS slug FROM authors a JOIN books b ON b.author_id = a.id AND b.status='published' WHERE a.name LIKE ? ESCAPE '\\' GROUP BY a.id ORDER BY COUNT(*) DESC LIMIT ?"

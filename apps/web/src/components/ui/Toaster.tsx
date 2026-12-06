@@ -7,10 +7,15 @@ export function Toaster() {
   const remove = useToastStore(state => state.remove);
 
   return (
-    <div className="pointer-events-none fixed bottom-5 right-5 z-[100] flex w-[min(92vw,360px)] flex-col gap-2">
+    <div
+      className="pointer-events-none fixed bottom-5 right-5 z-[100] flex w-[min(92vw,360px)] flex-col gap-2"
+      aria-live="polite"
+      aria-relevant="additions"
+    >
       {items.map(item => (
         <div
           key={item.id}
+          role={item.kind === 'error' ? 'alert' : 'status'}
           className={cn(
             'pointer-events-auto flex items-start gap-2.5 rounded-xl border px-4 py-3 text-sm shadow-paper animate-fade-up',
             item.kind === 'success' && 'border-jade/20 bg-white text-jade',

@@ -23,7 +23,7 @@ export class ErrorBoundary extends Component<Props, State> {
   render() {
     if (!this.state.error) return this.props.children;
     return (
-      <div className="grid min-h-screen place-items-center bg-[#f4efe3] px-6">
+      <div className="grid min-h-screen place-items-center bg-paper-deep px-6">
         <div className="w-full max-w-md rounded-2xl border border-ink-900/10 bg-white/70 p-8 text-center">
           <p className="display text-lg font-bold text-ink-900">页面出错了</p>
           <p className="mt-2 text-xs leading-relaxed text-ink-300">

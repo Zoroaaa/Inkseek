@@ -23,6 +23,13 @@ body {
   background-attachment: fixed;
 }
 
+/* 移动端固定背景会持续重绘噪点纹理，退回随内容滚动。 */
+@media (max-width: 768px) {
+  body {
+    background-attachment: scroll;
+  }
+}
+
 ::selection {
   background: rgba(223, 78, 40, 0.9);
   color: #fff;
@@ -80,6 +87,13 @@ a {
 
   .input-sm {
     @apply rounded-lg px-3 py-1.5 text-xs;
+  }
+
+  .select-arrow {
+    background-image: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 24 24' fill='none' stroke='%237c8fa8' stroke-width='2' stroke-linecap='round' stroke-linejoin='round'%3E%3Cpath d='m6 9 6 6 6-6'/%3E%3C/svg%3E");
+    background-repeat: no-repeat;
+    background-position: right 0.85rem center;
+    background-size: 0.9rem;
   }
 
   .label {
@@ -164,6 +178,11 @@ a {
   }
 }
 
+.reader-light {
+  background: #fcfbf8;
+  color: #12203a;
+}
+
 .reader-dark {
   background: #111826;
   color: #d8dee9;
@@ -172,6 +191,33 @@ a {
 .reader-sepia {
   background: #f3e9d2;
   color: #2b2418;
+}
+
+/* 夜间模式下输入框、按钮与描边跟随主题，避免亮色控件破坏阅读氛围。 */
+.reader-dark .input {
+  border-color: rgba(216, 222, 233, 0.18);
+  background: rgba(255, 255, 255, 0.06);
+  color: #e5e9f0;
+}
+
+.reader-dark .input::placeholder {
+  color: #7f8ea3;
+}
+
+.reader-dark .btn-ghost,
+.reader-dark .btn-icon {
+  border-color: rgba(216, 222, 233, 0.18);
+  background: rgba(216, 222, 233, 0.06);
+  color: #d8dee9;
+}
+
+.reader-dark .btn-ink {
+  background: #d8dee9;
+  color: #111826;
+}
+
+.reader-dark .border-ink-900\/10 {
+  border-color: rgba(216, 222, 233, 0.12);
 }
 
 @keyframes shimmer {

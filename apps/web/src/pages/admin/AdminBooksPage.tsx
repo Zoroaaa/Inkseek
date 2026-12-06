@@ -264,15 +264,27 @@ export function AdminBooksPage() {
                       <td><StatusBadge status={book.status as BookStatus} /></td>
                       <td>
                         <div className="flex justify-end gap-1">
-                          <Link to={`/admin/books/${book.id}`} className="btn-icon h-7 w-7" title="编辑">
+                          <Link to={`/admin/books/${book.id}`} className="btn-icon h-7 w-7" title="编辑" aria-label={`编辑《${book.title}》`}>
                             <Pencil className="h-3 w-3" />
                           </Link>
                           {book.status === 'published' ? (
-                            <button type="button" className="btn-icon h-7 w-7" title="隐藏" onClick={() => single.mutate({ id: book.id, action: 'hide' })}>
+                            <button
+                              type="button"
+                              className="btn-icon h-7 w-7"
+                              title="隐藏"
+                              aria-label={`隐藏《${book.title}》`}
+                              onClick={() => single.mutate({ id: book.id, action: 'hide' })}
+                            >
                               <EyeOff className="h-3 w-3" />
                             </button>
                           ) : (
-                            <button type="button" className="btn-icon h-7 w-7" title="发布" onClick={() => single.mutate({ id: book.id, action: 'publish' })}>
+                            <button
+                              type="button"
+                              className="btn-icon h-7 w-7"
+                              title="发布"
+                              aria-label={`发布《${book.title}》`}
+                              onClick={() => single.mutate({ id: book.id, action: 'publish' })}
+                            >
                               <Eye className="h-3 w-3" />
                             </button>
                           )}
@@ -280,6 +292,7 @@ export function AdminBooksPage() {
                             type="button"
                             className="btn-icon h-7 w-7"
                             title="重新补全元数据"
+                            aria-label={`重新补全《${book.title}》的元数据`}
                             onClick={() => single.mutate({ id: book.id, action: 're-enrich' })}
                           >
                             <RefreshCw className="h-3 w-3" />
@@ -288,6 +301,7 @@ export function AdminBooksPage() {
                             type="button"
                             className="btn-icon h-7 w-7 text-red-500"
                             title="删除"
+                            aria-label={`删除《${book.title}》`}
                             onClick={() =>
                               setConfirmState({
                                 title: '删除书籍',

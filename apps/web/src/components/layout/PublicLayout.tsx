@@ -1,5 +1,6 @@
-import { useEffect } from 'react';
+import { Suspense, useEffect } from 'react';
 import { Outlet, useLocation } from 'react-router-dom';
+import { LoadingBlock } from '../ui/State';
 import { SiteHeader } from './SiteHeader';
 import { SiteFooter } from './SiteFooter';
 
@@ -17,7 +18,15 @@ export function PublicLayout() {
       <ScrollToTop />
       <SiteHeader />
       <main className="flex-1">
-        <Outlet />
+        <Suspense
+          fallback={
+            <div className="grid min-h-[50vh] place-items-center">
+              <LoadingBlock label="正在加载页面" />
+            </div>
+          }
+        >
+          <Outlet />
+        </Suspense>
       </main>
       <SiteFooter />
     </div>

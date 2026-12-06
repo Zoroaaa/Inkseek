@@ -14,7 +14,10 @@ export function BookCard({ book, showStatus = false }: { book: BookSummary; show
         <img
           src={book.coverUrl || FALLBACK}
           alt={`${book.title}封面`}
+          width={300}
+          height={400}
           loading="lazy"
+          decoding="async"
           className="h-full w-full object-cover transition duration-500 group-hover:scale-[1.03]"
           onError={event => {
             const target = event.currentTarget;
@@ -59,7 +62,10 @@ export function BookListItem({ book }: { book: BookSummary }) {
         <img
           src={book.coverUrl || FALLBACK}
           alt={`${book.title}封面`}
+          width={84}
+          height={112}
           loading="lazy"
+          decoding="async"
           className="h-full w-full object-cover transition duration-300 group-hover:scale-[1.03]"
           onError={event => {
             const target = event.currentTarget;

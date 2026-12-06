@@ -1,5 +1,5 @@
 import { useMemo } from 'react';
-import { useQuery } from '@tanstack/react-query';
+import { keepPreviousData, useQuery } from '@tanstack/react-query';
 import { useSearchParams } from 'react-router-dom';
 import { SlidersHorizontal } from 'lucide-react';
 import type { CategoryItem, SearchResult } from '@inkseek/shared';
@@ -30,7 +30,8 @@ export function SearchPage() {
           ...(category ? { category } : {}),
           ...(status ? { status } : {})
         }).toString()}`
-      )
+      ),
+    placeholderData: keepPreviousData
   });
 
   const categories = useQuery({

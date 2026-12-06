@@ -35,7 +35,7 @@ export function AdminPanel({
   className?: string;
 }) {
   return (
-    <section className={cn('rounded-2xl border border-ink-900/10 bg-white/55 p-5 shadow-[0_18px_40px_-32px_rgba(11,20,38,0.35)]', className)}>
+    <section className={cn('rounded-2xl border border-ink-900/10 bg-white/60 p-5 shadow-paper', className)}>
       {title || actions ? (
         <div className="mb-4 flex flex-wrap items-center justify-between gap-3">
           <div>
@@ -62,7 +62,7 @@ export function StatCard({
   icon?: ReactNode;
 }) {
   return (
-    <div className="rounded-2xl border border-ink-900/10 bg-white/55 p-4">
+    <div className="rounded-2xl border border-ink-900/10 bg-white/60 p-4 shadow-paper">
       <div className="flex items-center justify-between">
         <span className="text-[11px] font-medium text-ink-300">{label}</span>
         {icon ? <span className="text-ink-300">{icon}</span> : null}
