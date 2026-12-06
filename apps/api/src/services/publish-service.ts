@@ -19,16 +19,7 @@ import { enqueueEnrich, enqueueIndex, enqueueJob, enqueueParse } from './jobs';
 import { clearDerived, readManifest } from '../pipelines/derived';
 import { uploadCoverBytes } from '../providers/covers';
 import { logAudit } from '../repositories/audit';
-
-async function deleteR2Prefix(env: Env, bucket: R2Bucket, prefix: string): Promise<void> {
-  let cursor: string | undefined;
-  do {
-    const listing = await bucket.list({ prefix, cursor });
-    const keys = listing.objects.map(object => object.key);
-    if (keys.length) await bucket.delete(keys);
-    cursor = listing.truncated ? listing.cursor : undefined;
-  } while (cursor);
-}
+import { deleteR2Prefix } from '../lib/r2';
 
 export async function publishBook(env: Env, id: string, actorId?: string): Promise<void> {
   const book = await getBookRow(env.DB, id);
@@ -96,16 +87,16 @@ export async function deleteBook(env: Env, id: string, actorId?: string): Promis
 
   // 原文：当前对象 + 按书籍目录清理（inbox/originals/library 三种历史位置）
   if (book.file_key) await env.MEDIA_PRIVATE.delete(book.file_key).catch(() => undefined);
-  await deleteR2Prefix(env, env.MEDIA_PRIVATE, `inbox/${id}/`);
-  await deleteR2Prefix(env, env.MEDIA_PRIVATE, `originals/${id}/`);
+  await deleteR2Prefix(env.MEDIA_PRIVATE, `inbox/${id}/`);
+  await deleteR2Prefix(env.MEDIA_PRIVATE, `originals/${id}/`);
   if (book.file_key?.startsWith('library/')) {
     const parts = book.file_key.split('/');
-    if (parts[2] === id) await deleteR2Prefix(env, env.MEDIA_PRIVATE, `library/${parts[1]}/${id}/`);
+    if (parts[2] === id) await deleteR2Prefix(env.MEDIA_PRIVATE, `library/${parts[1]}/${id}/`);
   }
   // 派生内容（章节分块、清单）
-  await deleteR2Prefix(env, env.MEDIA_PRIVATE, `derived/${id}/`);
+  await deleteR2Prefix(env.MEDIA_PRIVATE, `derived/${id}/`);
   // 封面：整个封面目录，覆盖主封面、候选封面与历史孤儿对象
-  await deleteR2Prefix(env, env.MEDIA_PUBLIC, `covers/${id}/`);
+  await deleteR2Prefix(env.MEDIA_PUBLIC, `covers/${id}/`);
 
   // D1 关联数据显式清理（不依赖外键级联）
   await env.DB.batch([
@@ -127,11 +118,19 @@ export async function mergeBooks(env: Env, sourceId: string, targetId: string, a
 
   const updates: Record<string, unknown> = {};
   if (!target.description && source.description) updates.description = source.description;
+  if (!target.author_id && source.author_id) updates.author_id = source.author_id;
   if (!target.cover_key && source.cover_key) {
     updates.cover_key = source.cover_key;
     updates.cover_source = source.cover_source;
   }
   if (!target.category_id && source.category_id) updates.category_id = source.category_id;
+  if (target.serial_status === 'unknown' && source.serial_status !== 'unknown') {
+    updates.serial_status = source.serial_status;
+  }
+  if (!target.first_published_at && source.first_published_at) {
+    updates.first_published_at = source.first_published_at;
+  }
+  if (!target.completed_at && source.completed_at) updates.completed_at = source.completed_at;
   if (Object.keys(updates).length) await updateBookRow(env.DB, target.id, { ...updates, updated_at: Date.now() });
 
   const aliases = new Set(

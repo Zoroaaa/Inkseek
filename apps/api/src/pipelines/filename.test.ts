@@ -36,6 +36,11 @@ describe('parseFilename', () => {
     expect(result.author).toBe('');
     expect(result.confidence).toBeLessThan(0.8);
   });
+
+  it('去掉中日韩字符之间的空格', () => {
+    const result = parseFilename('轮 回 乐 园.txt');
+    expect(result.title).toBe('轮回乐园');
+  });
 });
 
 describe('sniffMetadataFromText', () => {

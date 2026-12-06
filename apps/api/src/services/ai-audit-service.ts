@@ -1,11 +1,70 @@
 import type { Env } from '../types';
 import { uuid } from '../lib/ids';
 import { getSettings, settingBool, settingNumber } from '../repositories/settings';
+import { getBookRow, type BookRow } from '../repositories/books';
 import { enqueueJob } from './jobs';
 import { judgeDuplicateWithAi } from '../providers/ai';
 import { mergeBooks } from './publish-service';
 
 const MAX_AI_CALLS_PER_BATCH = 30;
+/** 单次批量合并最多处理多少条，剩下的继续排队，避免一次任务过长。 */
+const MERGE_BATCH_SIZE = 40;
+
+export type AuditGroupId =
+  | 'same_title_author'
+  | 'same_title'
+  | 'same_author_size'
+  | 'same_author_similar'
+  | 'ai_confirmed';
+
+export interface AuditGroupInfo {
+  id: AuditGroupId;
+  label: string;
+  description: string;
+}
+
+const AUDIT_GROUPS: AuditGroupInfo[] = [
+  {
+    id: 'same_title_author',
+    label: '书名与作者一致',
+    description: '规则判断书名相同且作者相同，置信度最高，适合直接一键合并。'
+  },
+  {
+    id: 'same_title',
+    label: '书名相同',
+    description: '书名归一化后相同，但作者缺失或不一致，建议先抽查再批量处理。'
+  },
+  {
+    id: 'same_author_size',
+    label: '同作者同体积',
+    description: '同一作者且文件体积完全一致，通常是同一本书的不同副本。'
+  },
+  {
+    id: 'same_author_similar',
+    label: '同作者书名相近',
+    description: '同一作者、体积接近且书名相似，可能是不同版本或轻微改名。'
+  },
+  {
+    id: 'ai_confirmed',
+    label: 'AI 确认重复',
+    description: '规则拿不准后由 AI 判断为同一部作品，建议抽查后再批量处理。'
+  }
+];
+
+/** 把一条建议归入可批量处理的分组；AI 判断优先单独成组。 */
+export function auditGroupOf(finding: { reason?: string | null; source?: string | null }): AuditGroupId {
+  if (finding.source === 'ai') return 'ai_confirmed';
+  switch (finding.reason) {
+    case '书名与作者相同':
+      return 'same_title_author';
+    case '同作者且文件体积完全一致':
+      return 'same_author_size';
+    case '同作者且体积接近、书名相似':
+      return 'same_author_similar';
+    default:
+      return 'same_title';
+  }
+}
 
 interface AuditBook {
   id: string;
@@ -276,6 +335,7 @@ export async function listAuditRuns(env: Env, limit = 10): Promise<AuditRunSumma
 export interface AuditFindingItem {
   id: string;
   kind: string;
+  group: AuditGroupId;
   bookId: string;
   bookTitle: string;
   bookAuthor: string | null;
@@ -319,6 +379,7 @@ export async function listAuditFindings(
     items: rows.results.map(row => ({
       id: String(row.id),
       kind: String(row.kind),
+      group: auditGroupOf({ reason: row.reason as string | null, source: row.source as string | null }),
       bookId: String(row.book_id),
       bookTitle: String(row.book_title ?? ''),
       bookAuthor: (row.book_author as string | null) ?? null,
@@ -365,4 +426,143 @@ export async function mergeAuditFinding(
 
 export async function ignoreAuditFinding(env: Env, findingId: string): Promise<void> {
   await env.DB.prepare("UPDATE ai_audit_findings SET status = 'ignored' WHERE id = ?").bind(findingId).run();
+}
+
+async function groupCounts(env: Env): Promise<Map<AuditGroupId, number>> {
+  const rows = await env.DB.prepare(
+    "SELECT reason, source, COUNT(*) AS count FROM ai_audit_findings WHERE status = 'open' GROUP BY reason, source"
+  ).all<{ reason: string | null; source: string | null; count: number }>();
+  const counts = new Map<AuditGroupId, number>();
+  for (const row of rows.results) {
+    const group = auditGroupOf(row);
+    counts.set(group, (counts.get(group) || 0) + row.count);
+  }
+  return counts;
+}
+
+export async function listAuditGroups(
+  env: Env
+): Promise<Array<AuditGroupInfo & { count: number }>> {
+  const counts = await groupCounts(env);
+  return AUDIT_GROUPS.map(group => ({ ...group, count: counts.get(group.id) || 0 }));
+}
+
+export function isAuditGroup(value: string): value is AuditGroupId {
+  return AUDIT_GROUPS.some(group => group.id === value);
+}
+
+const STATUS_RANK: Record<string, number> = {
+  published: 6,
+  hidden: 5,
+  pending_review: 4,
+  enriching: 3,
+  parsed: 2,
+  imported: 1,
+  failed: 0,
+  parsing: 0,
+  archived: -1
+};
+
+/** 一键合并时保留信息更完整的一本：状态更靠后、章节/字数/文件体积更大，最后保留更早创建的书。 */
+function pickKeepId(a: BookRow, b: BookRow): string {
+  const score = (book: BookRow) => [
+    STATUS_RANK[book.status] ?? 0,
+    book.chapter_count,
+    book.word_count,
+    book.file_size
+  ];
+  const left = score(a);
+  const right = score(b);
+  for (let index = 0; index < left.length; index += 1) {
+    const leftValue = left[index] ?? 0;
+    const rightValue = right[index] ?? 0;
+    if (leftValue !== rightValue) return leftValue > rightValue ? a.id : b.id;
+  }
+  return a.created_at <= b.created_at ? a.id : b.id;
+}
+
+export async function enqueueAuditGroupMerge(env: Env, group: AuditGroupId): Promise<void> {
+  await enqueueJob(env, 'ai_audit_merge', { options: { group } });
+}
+
+function groupSql(group: AuditGroupId): { where: string; bindings: string[] } {
+  switch (group) {
+    case 'same_title_author':
+      return { where: "source != 'ai' AND reason = ?", bindings: ['书名与作者相同'] };
+    case 'same_author_size':
+      return { where: "source != 'ai' AND reason = ?", bindings: ['同作者且文件体积完全一致'] };
+    case 'same_author_similar':
+      return { where: "source != 'ai' AND reason = ?", bindings: ['同作者且体积接近、书名相似'] };
+    case 'ai_confirmed':
+      return { where: "source = 'ai'", bindings: [] };
+    case 'same_title':
+    default:
+      return {
+        where: "source != 'ai' AND (reason IS NULL OR reason NOT IN (?, ?, ?))",
+        bindings: ['书名与作者相同', '同作者且文件体积完全一致', '同作者且体积接近、书名相似']
+      };
+  }
+}
+
+/**
+ * 按分组批量合并：每次最多处理 MERGE_BATCH_SIZE 条，处理完仍有剩余则继续排队，
+ * 避免单次任务过长被平台中断。
+ */
+export async function processAuditGroupMerge(
+  env: Env,
+  group: AuditGroupId
+): Promise<{ merged: number; skipped: number }> {
+  const filter = groupSql(group);
+  const rows = await env.DB.prepare(
+    `SELECT id, book_id, related_id, reason, source
+     FROM ai_audit_findings
+     WHERE status = 'open' AND ${filter.where}
+     ORDER BY score DESC, created_at ASC
+     LIMIT ?`
+  )
+    .bind(...filter.bindings, MERGE_BATCH_SIZE)
+    .all<{ id: string; book_id: string; related_id: string | null; reason: string | null; source: string | null }>();
+
+  const targets = rows.results;
+
+  let merged = 0;
+  let skipped = 0;
+  for (const row of targets) {
+    if (!row.related_id) {
+      await env.DB.prepare("UPDATE ai_audit_findings SET status = 'ignored' WHERE id = ? AND status = 'open'")
+        .bind(row.id)
+        .run();
+      skipped += 1;
+      continue;
+    }
+    try {
+      const [book, related] = await Promise.all([
+        getBookRow(env.DB, row.book_id),
+        getBookRow(env.DB, row.related_id)
+      ]);
+      // 已被其他地方合并或归档的书不再重复合并，把建议标记为已处理
+      if (!book || !related || book.merged_into || related.merged_into || book.status === 'archived' || related.status === 'archived') {
+        await env.DB.prepare("UPDATE ai_audit_findings SET status = 'ignored' WHERE id = ? AND status = 'open'")
+          .bind(row.id)
+          .run();
+        skipped += 1;
+        continue;
+      }
+      await mergeAuditFinding(env, row.id, pickKeepId(book, related));
+      merged += 1;
+    } catch (error) {
+      console.warn('[inkseek] audit batch merge failed', {
+        findingId: row.id,
+        group,
+        error: error instanceof Error ? error.message : String(error)
+      });
+      skipped += 1;
+    }
+  }
+
+  const counts = await groupCounts(env);
+  if ((counts.get(group) || 0) > 0 && merged > 0) {
+    await enqueueAuditGroupMerge(env, group);
+  }
+  return { merged, skipped };
 }

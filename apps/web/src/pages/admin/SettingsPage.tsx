@@ -7,7 +7,8 @@ import {
   Save,
   Search,
   Sparkles,
-  TimerReset
+  TimerReset,
+  Upload
 } from 'lucide-react';
 import {
   DEFAULT_CLASSIFY_PROMPT,
@@ -87,12 +88,13 @@ const DEFAULTS = {
 
 type SettingsForm = typeof DEFAULTS;
 
-type TabId = 'site' | 'ai' | 'automation' | 'interfaces' | 'maintenance';
+type TabId = 'site' | 'import' | 'ai' | 'automation' | 'interfaces' | 'maintenance';
 
 const TABS: Array<{ id: TabId; label: string; icon: typeof Globe2 }> = [
   { id: 'site', label: '站点', icon: Globe2 },
+  { id: 'import', label: '导入与解析', icon: Upload },
   { id: 'ai', label: 'AI 与抓取', icon: Sparkles },
-  { id: 'automation', label: '自动化', icon: TimerReset },
+  { id: 'automation', label: '发布与自动化', icon: TimerReset },
   { id: 'interfaces', label: '搜索与接口', icon: Search },
   { id: 'maintenance', label: '备份与通知', icon: DatabaseBackup }
 ];
@@ -401,7 +403,7 @@ export function SettingsPage() {
     <div>
       <AdminPageHeader
         title="站点设置"
-        description="站点信息、AI 与抓取、自动化任务、搜索接口与维护配置。切换页签不会丢失未保存的修改。"
+        description="页签按一本书的处理顺序排列：站点 → 导入与解析 → AI 与抓取 → 发布与自动化 → 搜索与接口 → 备份与通知。切换页签不会丢失未保存的修改。"
         actions={saveButton}
       />
 
@@ -463,50 +465,43 @@ export function SettingsPage() {
               checked={form.download_enabled === 'true'}
               onChange={checked => setForm({ ...form, download_enabled: checked ? 'true' : 'false' })}
             />
-            <SwitchRow
-              label="按分类整理存储目录"
-              hint="上传先进 inbox/，AI 分类后移动到 library/分类/bookId/；关闭则保留 inbox 原路径"
-              checked={form.organize_by_category === 'true'}
-              onChange={checked => setForm({ ...form, organize_by_category: checked ? 'true' : 'false' })}
-            />
-            <Field label="自动发布阈值" hint="0-1；置信度达到阈值且具备封面时自动发布，否则进入待审核">
-              <Input
-                type="number"
-                min={0}
-                max={1}
-                step={0.01}
-                value={form.auto_publish_threshold}
-                onChange={event => setForm({ ...form, auto_publish_threshold: event.target.value })}
-              />
-            </Field>
-            <div className="grid gap-3 sm:grid-cols-2 xl:grid-cols-3">
-              <Field label="TXT 上限（MB）" hint="默认 30">
-                <Input
-                  type="number"
-                  min={1}
-                  max={100}
-                  value={form.max_upload_txt_mb}
-                  onChange={event => setForm({ ...form, max_upload_txt_mb: event.target.value })}
-                />
-              </Field>
-              <Field label="EPUB 上限（MB）" hint="默认 50">
-                <Input
-                  type="number"
-                  min={1}
-                  max={100}
-                  value={form.max_upload_epub_mb}
-                  onChange={event => setForm({ ...form, max_upload_epub_mb: event.target.value })}
-                />
-              </Field>
-              <Field label="其他格式上限（MB）" hint="默认 100；平台单请求上限 100MB">
-                <Input
-                  type="number"
-                  min={1}
-                  max={100}
-                  value={form.max_upload_other_mb}
-                  onChange={event => setForm({ ...form, max_upload_other_mb: event.target.value })}
-                />
-              </Field>
+          </div>
+        </AdminPanel>
+      ) : null}
+
+      {tab === 'import' ? (
+        <div className="grid gap-4 xl:grid-cols-2">
+          <AdminPanel title="导入" description="文件进入系统时的第一道限制。">
+            <div className="space-y-4">
+              <div className="grid gap-3 sm:grid-cols-3">
+                <Field label="TXT 上限（MB）" hint="默认 30">
+                  <Input
+                    type="number"
+                    min={1}
+                    max={100}
+                    value={form.max_upload_txt_mb}
+                    onChange={event => setForm({ ...form, max_upload_txt_mb: event.target.value })}
+                  />
+                </Field>
+                <Field label="EPUB 上限（MB）" hint="默认 50">
+                  <Input
+                    type="number"
+                    min={1}
+                    max={100}
+                    value={form.max_upload_epub_mb}
+                    onChange={event => setForm({ ...form, max_upload_epub_mb: event.target.value })}
+                  />
+                </Field>
+                <Field label="其他格式上限（MB）" hint="默认 100；平台单请求上限 100MB">
+                  <Input
+                    type="number"
+                    min={1}
+                    max={100}
+                    value={form.max_upload_other_mb}
+                    onChange={event => setForm({ ...form, max_upload_other_mb: event.target.value })}
+                  />
+                </Field>
+              </div>
               <Field label="导入并发数" hint="1-8；同时上传的文件数，批量初始化时可调高">
                 <Input
                   type="number"
@@ -516,32 +511,45 @@ export function SettingsPage() {
                   onChange={event => setForm({ ...form, import_upload_concurrency: event.target.value })}
                 />
               </Field>
-              <Field label="切片阈值（MB）" hint="不超过该大小的 TXT 整本解析，默认 20">
-                <Input
-                  type="number"
-                  min={5}
-                  max={100}
-                  value={form.txt_stream_threshold_mb}
-                  onChange={event => setForm({ ...form, txt_stream_threshold_mb: event.target.value })}
-                />
-              </Field>
-              <Field label="切片大小（MB）" hint="超过阈值后按该大小分段读取，默认 15">
-                <Input
-                  type="number"
-                  min={4}
-                  max={60}
-                  value={form.txt_stream_chunk_mb}
-                  onChange={event => setForm({ ...form, txt_stream_chunk_mb: event.target.value })}
-                />
-              </Field>
+              <p className="rounded-xl border border-ink-900/10 bg-white/40 px-4 py-3 text-[11px] leading-relaxed text-ink-300">
+                导入时先按文件名规则识别书名与作者，并计算 SHA-256 去重；这一步不调用 AI，也不会读取完整正文。
+              </p>
             </div>
-          </div>
-        </AdminPanel>
+          </AdminPanel>
+
+          <AdminPanel title="解析" description="解析任务读取原始文件、识别编码并切分章节。">
+            <div className="space-y-4">
+              <div className="grid gap-3 sm:grid-cols-2">
+                <Field label="切片阈值（MB）" hint="不超过该大小的 TXT 整本解析，默认 20">
+                  <Input
+                    type="number"
+                    min={5}
+                    max={100}
+                    value={form.txt_stream_threshold_mb}
+                    onChange={event => setForm({ ...form, txt_stream_threshold_mb: event.target.value })}
+                  />
+                </Field>
+                <Field label="切片大小（MB）" hint="超过阈值后按该大小分段读取，默认 15">
+                  <Input
+                    type="number"
+                    min={4}
+                    max={60}
+                    value={form.txt_stream_chunk_mb}
+                    onChange={event => setForm({ ...form, txt_stream_chunk_mb: event.target.value })}
+                  />
+                </Field>
+              </div>
+              <p className="rounded-xl border border-ink-900/10 bg-white/40 px-4 py-3 text-[11px] leading-relaxed text-ink-300">
+                TXT 会识别 UTF-8 / GB18030 / Big5 并切分章节；EPUB 读取 OPF 元数据与内嵌封面。解析阶段只使用规则和文件内明确写出的信息，不调用 AI。
+              </p>
+            </div>
+          </AdminPanel>
+        </div>
       ) : null}
 
       {tab === 'ai' ? (
         <div className="grid gap-4 xl:grid-cols-2">
-          <AdminPanel title="AI 运行模式" description="全局模型与密钥；分环节模型可在下方单独覆盖。">
+          <AdminPanel title="AI 运行模式" description="全局模型与密钥；下面每个环节可以单独覆盖模型。">
             <div className="space-y-4">
               <Field label="AI 模式">
                 <Select
@@ -621,65 +629,76 @@ export function SettingsPage() {
                   {clearAiKey ? '将在保存时清除 Key（点击撤销）' : '清除已配置的 Key'}
                 </button>
               ) : null}
-              <div className="grid gap-3 sm:grid-cols-3">
-                <Field label="温度" hint="0-1.5，越低越稳定">
-                  <Input
-                    type="number"
-                    min={0}
-                    max={1.5}
-                    step={0.1}
-                    value={form.ai_temperature}
-                    onChange={event => setForm({ ...form, ai_temperature: event.target.value })}
-                  />
-                </Field>
-                <Field label="基础信息识别 max tokens">
-                  <Input
-                    type="number"
-                    min={200}
-                    max={8000}
-                    step={100}
-                    value={form.ai_filename_max_tokens}
-                    onChange={event => setForm({ ...form, ai_filename_max_tokens: event.target.value })}
-                  />
-                </Field>
-                <Field label="AI 补全 max tokens">
-                  <Input
-                    type="number"
-                    min={500}
-                    max={16000}
-                    step={100}
-                    value={form.ai_classify_max_tokens}
-                    onChange={event => setForm({ ...form, ai_classify_max_tokens: event.target.value })}
-                  />
-                </Field>
-              </div>
+              <Field label="温度" hint="0-1.5，越低越稳定；所有 AI 环节共用">
+                <Input
+                  type="number"
+                  min={0}
+                  max={1.5}
+                  step={0.1}
+                  value={form.ai_temperature}
+                  onChange={event => setForm({ ...form, ai_temperature: event.target.value })}
+                />
+              </Field>
             </div>
           </AdminPanel>
 
-          <AdminPanel title="提示词" description="以下是当前生效的默认提示词，可直接修改；输出格式由系统固定。">
-            <div className="space-y-5">
+          <AdminPanel title="基础信息识别" description="补全流程的第一步：文件名 + 正文开头，识别书名、作者、别名、版本与初步分类。">
+            <div className="space-y-4">
+              <div className="grid gap-3 sm:grid-cols-[140px_1fr] sm:items-end">
+                <Field label="模型来源">
+                  <Select
+                    value={form.ai_filename_provider}
+                    onChange={event => setForm({ ...form, ai_filename_provider: event.target.value })}
+                  >
+                    <option value="">继承全局</option>
+                    <option value="workers">Workers AI</option>
+                    <option value="external">外部 API</option>
+                  </Select>
+                </Field>
+                <Field label="模型名" hint="留空继承全局模型">
+                  <Input
+                    value={form.ai_filename_model}
+                    onChange={event => setForm({ ...form, ai_filename_model: event.target.value })}
+                    placeholder="留空继承全局模型"
+                  />
+                </Field>
+              </div>
+              <Field label="max tokens" hint="默认 1200；文件名识别输出较短，不需要给太多">
+                <Input
+                  type="number"
+                  min={200}
+                  max={8000}
+                  step={100}
+                  value={form.ai_filename_max_tokens}
+                  onChange={event => setForm({ ...form, ai_filename_max_tokens: event.target.value })}
+                />
+              </Field>
               <PromptField
-                label="基础信息识别提示词"
-                hint="输入为文件名 + 正文开头。书名以文件名为准；作者、分类、标签只采用文件名或正文开头中明确写出的内容，没有明确写出时留空，不允许猜测编造。"
+                label="提示词"
+                hint="书名以文件名为准；作者、分类、标签只采用文件名或正文开头中明确写出的内容，没有明确写出时留空，不允许猜测编造。"
                 value={form.ai_filename_prompt}
                 defaultValue={DEFAULT_FILENAME_PROMPT}
                 onChange={value => setForm({ ...form, ai_filename_prompt: value })}
               />
+              <Button variant="ghost" size="sm" loading={testAi.isPending} onClick={() => testTask('filename')}>
+                <PlugZap className="h-3.5 w-3.5" /> 测试该环节
+              </Button>
+            </div>
+          </AdminPanel>
+
+          <AdminPanel
+            title="主角名识别"
+            description="仅在基础信息识别后仍然没有作者时触发，用于百科词条旁证，不写入简介。"
+          >
+            <div className="space-y-4">
               <PromptField
-                label="AI 补全提示词（分类 / 简介 / 标签 / 连载状态）"
-                hint="分类与标签候选清单会自动追加到提示词；标签只能从「AI 标签清单」中选择。"
-                value={form.ai_classify_prompt}
-                defaultValue={DEFAULT_CLASSIFY_PROMPT}
-                onChange={value => setForm({ ...form, ai_classify_prompt: value })}
-              />
-              <PromptField
-                label="主角名识别提示词"
-                hint="仅在没有作者时触发，用于从正文开头提取主角名，供百度百科词条旁证校验；复用「基础信息识别」的模型配置。"
+                label="提示词"
+                hint="只从正文开头提取主角姓名；无法确定就留空。主角名只参与百科校验。"
                 value={form.ai_opening_prompt}
                 defaultValue={DEFAULT_OPENING_PROMPT}
                 onChange={value => setForm({ ...form, ai_opening_prompt: value })}
               />
-              <Field label="主角名识别截取字符数" hint="从正文开头截取多少个字符用于识别，200-8000，默认 5000">
+              <Field label="截取字符数" hint="从正文开头截取多少个字符用于识别，200-8000，默认 5000">
                 <Input
                   type="number"
                   min={200}
@@ -689,66 +708,14 @@ export function SettingsPage() {
                   onChange={event => setForm({ ...form, ai_opening_chars: event.target.value })}
                 />
               </Field>
-            </div>
-          </AdminPanel>
-
-          <AdminPanel title="分环节模型" description="留空继承全局；外部模型名以服务商控制台为准。">
-            <div className="space-y-3">
-              {[
-                {
-                  task: 'filename' as const,
-                  label: '基础信息识别',
-                  provider: form.ai_filename_provider,
-                  model: form.ai_filename_model,
-                  setProvider: (value: string) => setForm({ ...form, ai_filename_provider: value }),
-                  setModel: (value: string) => setForm({ ...form, ai_filename_model: value })
-                },
-                {
-                  task: 'classify' as const,
-                  label: '分类 / 简介 / 标签 / 连载状态',
-                  provider: form.ai_classify_provider,
-                  model: form.ai_classify_model,
-                  setProvider: (value: string) => setForm({ ...form, ai_classify_provider: value }),
-                  setModel: (value: string) => setForm({ ...form, ai_classify_model: value })
-                }
-              ].map(item => (
-                <div key={item.task} className="grid gap-2 sm:grid-cols-[130px_110px_1fr_auto] sm:items-center">
-                  <span className="text-xs text-ink-700">{item.label}</span>
-                  <select className="input input-sm" value={item.provider} onChange={event => item.setProvider(event.target.value)}>
-                    <option value="">继承全局</option>
-                    <option value="workers">Workers AI</option>
-                    <option value="external">外部 API</option>
-                  </select>
-                  <Input
-                    className="input-sm"
-                    value={item.model}
-                    onChange={event => item.setModel(event.target.value)}
-                    placeholder="留空继承全局模型"
-                  />
-                  <Button variant="ghost" size="sm" loading={testAi.isPending} onClick={() => testTask(item.task)}>
-                    <PlugZap className="h-3.5 w-3.5" /> 测试
-                  </Button>
-                </div>
-              ))}
-              <p className="text-[11px] leading-relaxed text-ink-300">
-                主角名识别与基础信息识别共用模型配置，不单独占用外部请求额度。
+              <p className="rounded-xl border border-ink-900/10 bg-white/40 px-4 py-3 text-[11px] leading-relaxed text-ink-300">
+                该步骤复用「基础信息识别」的模型来源与模型名；触发条件只有「没有作者」，与置信度无关。
               </p>
             </div>
           </AdminPanel>
 
-          <AdminPanel title="标签与可信源抓取">
+          <AdminPanel title="可信源抓取" description="主角名之后执行：百度百科优先，百科成功后不再请求起点。">
             <div className="space-y-4">
-              <Field
-                label="AI 标签清单"
-                hint="逗号分隔；AI 只能从该清单选标签，可信源标签不受限制。清空恢复内置 74 项"
-              >
-                <Textarea
-                  rows={3}
-                  value={form.ai_tag_vocabulary}
-                  onChange={event => setForm({ ...form, ai_tag_vocabulary: event.target.value })}
-                  placeholder="豪门,孤儿,盗贼,特工,黑客,明星..."
-                />
-              </Field>
               <Field label="元数据抓取源" hint="默认 baike,qidian：百科优先，成功则不再请求起点；填 none 关闭抓取">
                 <Input
                   value={form.metadata_providers}
@@ -782,6 +749,64 @@ export function SettingsPage() {
                   />
                 </Field>
               </div>
+              <p className="text-[11px] leading-relaxed text-ink-300">
+                百科会校验书名相似度、小说类词条与作者一致性；没有作者时要求书名完全一致且词条提到作者，或用主角名旁证。无法确认时宁可不采纳，再回退起点。
+              </p>
+            </div>
+          </AdminPanel>
+
+          <AdminPanel title="AI 补全" description="可信源之后执行：只在简介缺失、标签不足或分类缺失时补齐。">
+            <div className="space-y-4">
+              <div className="grid gap-3 sm:grid-cols-[140px_1fr] sm:items-end">
+                <Field label="模型来源">
+                  <Select
+                    value={form.ai_classify_provider}
+                    onChange={event => setForm({ ...form, ai_classify_provider: event.target.value })}
+                  >
+                    <option value="">继承全局</option>
+                    <option value="workers">Workers AI</option>
+                    <option value="external">外部 API</option>
+                  </Select>
+                </Field>
+                <Field label="模型名" hint="留空继承全局模型">
+                  <Input
+                    value={form.ai_classify_model}
+                    onChange={event => setForm({ ...form, ai_classify_model: event.target.value })}
+                    placeholder="留空继承全局模型"
+                  />
+                </Field>
+              </div>
+              <Field label="max tokens" hint="默认 3000；简介与标签输出更长">
+                <Input
+                  type="number"
+                  min={500}
+                  max={16000}
+                  step={100}
+                  value={form.ai_classify_max_tokens}
+                  onChange={event => setForm({ ...form, ai_classify_max_tokens: event.target.value })}
+                />
+              </Field>
+              <PromptField
+                label="提示词"
+                hint="分类与标签候选清单会自动追加；可信源已有标签时不会混入 AI 标签。"
+                value={form.ai_classify_prompt}
+                defaultValue={DEFAULT_CLASSIFY_PROMPT}
+                onChange={value => setForm({ ...form, ai_classify_prompt: value })}
+              />
+              <Button variant="ghost" size="sm" loading={testAi.isPending} onClick={() => testTask('classify')}>
+                <PlugZap className="h-3.5 w-3.5" /> 测试该环节
+              </Button>
+              <Field
+                label="AI 标签清单"
+                hint="逗号分隔；AI 只能从该清单选标签，可信源标签不受限制。清空恢复内置 74 项"
+              >
+                <Textarea
+                  rows={3}
+                  value={form.ai_tag_vocabulary}
+                  onChange={event => setForm({ ...form, ai_tag_vocabulary: event.target.value })}
+                  placeholder="豪门,孤儿,盗贼,特工,黑客,明星..."
+                />
+              </Field>
             </div>
           </AdminPanel>
         </div>
@@ -850,6 +875,30 @@ export function SettingsPage() {
                   </div>
                 </div>
               ) : null}
+            </div>
+          </AdminPanel>
+
+          <AdminPanel title="发布与存储" description="补全完成后的最后两步：按置信度决定是否发布，并把原文整理进分类目录。">
+            <div className="space-y-4">
+              <Field label="自动发布阈值" hint="0-1；置信度达到阈值且具备封面时自动发布，否则进入待审核">
+                <Input
+                  type="number"
+                  min={0}
+                  max={1}
+                  step={0.01}
+                  value={form.auto_publish_threshold}
+                  onChange={event => setForm({ ...form, auto_publish_threshold: event.target.value })}
+                />
+              </Field>
+              <SwitchRow
+                label="按分类整理存储目录"
+                hint="分类确定后把原文移动到 library/分类/bookId/，并按「书名 - 作者」重命名；关闭则保留 inbox 原路径"
+                checked={form.organize_by_category === 'true'}
+                onChange={checked => setForm({ ...form, organize_by_category: checked ? 'true' : 'false' })}
+              />
+              <p className="rounded-xl border border-ink-900/10 bg-white/40 px-4 py-3 text-[11px] leading-relaxed text-ink-300">
+                存储文件名在这里生成；之后修改书名或作者并重新补全，或执行「整理已有书籍」，才会按新元数据重命名。
+              </p>
             </div>
           </AdminPanel>
 

@@ -3,6 +3,8 @@
  * 典型输入：《斗破苍穹》作者：天蚕土豆 精校版.txt、[天蚕土豆]斗破苍穹(完结).epub
  */
 
+import { collapseCjkSpaces } from '@inkseek/shared';
+
 export interface FilenameParseResult {
   title: string;
   author: string;
@@ -129,6 +131,8 @@ export function parseFilename(filename: string): FilenameParseResult {
   }
 
   if (!title) title = original.slice(0, 120);
+  title = collapseCjkSpaces(title);
+  author = collapseCjkSpaces(author.trim());
 
   const serialStatus: FilenameParseResult['serialStatus'] = /[（(【\[]?(?:已?完结|全本|完本)[）)】\]]?/.test(
     original
@@ -160,8 +164,7 @@ export function parseFilename(filename: string): FilenameParseResult {
     tags: [],
     confidence,
     evidence
-  };
-}
+  };}
 
 export interface SniffedMetadata {
   title: string;
@@ -185,8 +188,8 @@ export function sniffMetadataFromText(text: string): SniffedMetadata {
     .slice(0, 600) || '';
 
   return {
-    title: title.replace(/[《》]/g, '').trim(),
-    author: author.replace(/[《》]/g, '').trim(),
+    title: collapseCjkSpaces(title.replace(/[《》]/g, '').trim()),
+    author: collapseCjkSpaces(author.replace(/[《》]/g, '').trim()),
     description
   };
 }

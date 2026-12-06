@@ -5,11 +5,20 @@ import { formatFileSize } from '@inkseek/shared';
 import { api, postJson } from '../../lib/api';
 import { AdminPageHeader, AdminPanel } from '../../components/admin/AdminPage';
 import { Button } from '../../components/ui/Button';
+import { Modal } from '../../components/ui/Modal';
 import { Pagination } from '../../components/ui/Pagination';
 import { EmptyState, ErrorState, LoadingBlock } from '../../components/ui/State';
 import { toast } from '../../stores/toast';
+import { cn } from '../../lib/cn';
 
 const PAGE_SIZE = 20;
+
+interface AuditGroup {
+  id: string;
+  label: string;
+  description: string;
+  count: number;
+}
 
 interface AuditRun {
   id: string;
@@ -25,6 +34,7 @@ interface AuditRun {
 interface AuditFinding {
   id: string;
   kind: string;
+  group: string;
   bookId: string;
   bookTitle: string;
   bookAuthor: string | null;
@@ -57,11 +67,18 @@ export function AiAuditPage() {
   const queryClient = useQueryClient();
   const [page, setPage] = useState(1);
   const [status, setStatus] = useState('open');
+  const [confirmGroup, setConfirmGroup] = useState<AuditGroup | null>(null);
 
   const runs = useQuery({
     queryKey: ['admin', 'ai-audit', 'runs'],
     queryFn: () => api<AuditRun[]>('/api/admin/ai-audit/runs'),
     refetchInterval: 5000
+  });
+
+  const groups = useQuery({
+    queryKey: ['admin', 'ai-audit', 'groups'],
+    queryFn: () => api<AuditGroup[]>('/api/admin/ai-audit/groups'),
+    refetchInterval: 15_000
   });
 
   const findings = useQuery({
@@ -99,6 +116,16 @@ export function AiAuditPage() {
       await queryClient.invalidateQueries({ queryKey: ['admin', 'ai-audit', 'findings'] });
     },
     onError: error => toast.error(error instanceof Error ? error.message : '操作失败')
+  });
+
+  const groupMerge = useMutation({
+    mutationFn: (group: AuditGroup) => postJson(`/api/admin/ai-audit/groups/${group.id}/merge`),
+    onSuccess: async (_data, group) => {
+      toast.success(`「${group.label}」已入队一键合并，可在任务中心查看进度`);
+      setConfirmGroup(null);
+      await queryClient.invalidateQueries({ queryKey: ['admin'] });
+    },
+    onError: error => toast.error(error instanceof Error ? error.message : '一键处理失败')
   });
 
   const latest = runs.data?.[0];
@@ -156,6 +183,48 @@ export function AiAuditPage() {
       </AdminPanel>
 
       <AdminPanel
+        className="mb-4"
+        title="按类型一键处理"
+        description="同一类型的重复建议可批量合并：保留信息更完整的一本（状态更靠后、章节/字数/体积更大），另一本归档。建议先抽查几条再批量执行。"
+      >
+        {groups.isLoading ? <LoadingBlock /> : null}
+        {groups.error ? <ErrorState message="分组加载失败" retry={() => groups.refetch()} /> : null}
+        <div className="grid gap-3 sm:grid-cols-2 xl:grid-cols-3">
+          {(groups.data || []).map(group => (
+            <div
+              key={group.id}
+              className={cn(
+                'flex flex-col justify-between rounded-xl border p-4 transition',
+                group.count
+                  ? 'border-ink-900/10 bg-white/45'
+                  : 'border-ink-900/[0.06] bg-white/25 opacity-70'
+              )}
+            >
+              <div>
+                <div className="flex items-center justify-between gap-2">
+                  <h3 className="text-sm font-semibold text-ink-900">{group.label}</h3>
+                  <span className="badge badge-accent">{group.count} 条</span>
+                </div>
+                <p className="mt-1.5 text-[11px] leading-relaxed text-ink-300">{group.description}</p>
+              </div>
+              <Button
+                className="mt-3 w-full"
+                size="sm"
+                variant="ghost"
+                disabled={!group.count || groupMerge.isPending}
+                onClick={() => setConfirmGroup(group)}
+              >
+                <Merge className="h-3.5 w-3.5" /> 一键合并（{group.count}）
+              </Button>
+            </div>
+          ))}
+        </div>
+        {!groups.isLoading && !(groups.data || []).length ? (
+          <p className="py-6 text-center text-xs text-ink-300">还没有可批量处理的重复建议。</p>
+        ) : null}
+      </AdminPanel>
+
+      <AdminPanel
         title="重复建议"
         actions={
           <select
@@ -188,6 +257,11 @@ export function AiAuditPage() {
               <div className="flex flex-wrap items-center gap-2 text-[11px] text-ink-300">
                 <span className="badge badge-accent">相似度 {(item.score * 100).toFixed(0)}%</span>
                 <span className="badge">{item.source === 'ai' ? 'AI 判断' : '规则匹配'}</span>
+                {groups.data?.find(group => group.id === item.group) ? (
+                  <span className="badge">
+                    {groups.data.find(group => group.id === item.group)?.label}
+                  </span>
+                ) : null}
                 {item.reason ? <span>{item.reason}</span> : null}
               </div>
 
@@ -248,6 +322,42 @@ export function AiAuditPage() {
           />
         ) : null}
       </AdminPanel>
+
+      <Modal
+        open={confirmGroup !== null}
+        onOpenChange={open => {
+          if (!open) setConfirmGroup(null);
+        }}
+        title={confirmGroup ? `一键合并：${confirmGroup.label}` : '一键合并'}
+        description="批量合并会归档每组中信息较少的一本，操作不可自动撤销，建议先抽查几条。"
+        footer={
+          <>
+            <Button variant="ghost" size="sm" onClick={() => setConfirmGroup(null)}>
+              取消
+            </Button>
+            <Button
+              size="sm"
+              loading={groupMerge.isPending}
+              onClick={() => {
+                if (confirmGroup) groupMerge.mutate(confirmGroup);
+              }}
+            >
+              确认合并 {confirmGroup?.count || 0} 条
+            </Button>
+          </>
+        }
+      >
+        {confirmGroup ? (
+          <div className="space-y-3 text-xs leading-relaxed text-ink-500">
+            <p>{confirmGroup.description}</p>
+            <ul className="space-y-2 rounded-xl border border-ink-900/10 bg-white/45 p-4">
+              <li>保留规则：已发布 &gt; 已隐藏 &gt; 待审核 &gt; 待补全 &gt; 已导入；再比较章节数、字数与文件体积；完全相同时保留更早创建的一本。</li>
+              <li>被合并的另一本会变为「已归档」，原始文件不会转移到保留书，保留书需要重新解析或补全。</li>
+              <li>任务在后台队列分批执行，可在任务中心查看进度；处理完仍有剩余会自动继续。</li>
+            </ul>
+          </div>
+        ) : null}
+      </Modal>
     </div>
   );
 }

@@ -2,6 +2,7 @@ import {
   DEFAULT_CLASSIFY_PROMPT,
   DEFAULT_FILENAME_PROMPT,
   DEFAULT_OPENING_PROMPT,
+  collapseCjkSpaces,
   parseTagVocabulary
 } from '@inkseek/shared';
 import type { Env } from '../types';
@@ -419,8 +420,8 @@ edition 只在文件名/正文明确出现版本标记时填写，统一为：�
     }
     const category = typeof raw.category === 'string' ? raw.category : '';
     const result: AiFilenameResult = {
-      title: raw.title.trim().slice(0, 120),
-      author: typeof raw.author === 'string' ? raw.author.trim().slice(0, 80) : '',
+      title: collapseCjkSpaces(raw.title.trim()).slice(0, 120),
+      author: collapseCjkSpaces(typeof raw.author === 'string' ? raw.author.trim() : '').slice(0, 80),
       aliases: toStringArray(raw.aliases, 5),
       category: resolveCategory(category, input.categories),
       tags: toStringArray(raw.tags, 6).filter(tag => allowedTags.includes(tag)),

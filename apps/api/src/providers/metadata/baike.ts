@@ -29,11 +29,19 @@ interface BaikeCardItem {
   data?: Array<{ text?: Array<{ text?: string }> }>;
 }
 
+interface BaikeImage {
+  url?: string;
+  width?: number;
+  height?: number;
+}
+
 interface BaikePageData {
   lemmaId: number;
   lemmaTitle: string;
   lemmaDesc: string;
   abstract?: Array<{ content?: Array<{ tag?: string; text?: string }> }>;
+  abstractAlbum?: { coverPic?: BaikeImage };
+  albums?: Array<{ coverPic?: BaikeImage }>;
   card?: { content?: BaikeCardItem[] };
   navigation?: { word?: string; lemmas?: BaikeLemma[] };
   tips?: { isPolyseme?: number };
@@ -322,6 +330,24 @@ function abstractText(page: BaikePageData): string {
   return stripFootnotes(text).replace(/\s+/g, ' ').trim();
 }
 
+/**
+ * 移动版 og:image 固定是站点 logo，不能用；真实书籍封面在相册的 coverPic 里。
+ * 只接受竖版图片，避免把横幅、作者照片或站点图当成封面。
+ */
+function extractCoverUrl(page: BaikePageData): string {
+  const pictures = [page.abstractAlbum?.coverPic, ...(page.albums || []).map(album => album.coverPic)];
+  for (const picture of pictures) {
+    const raw = (picture?.url || '').trim();
+    const url = raw.startsWith('//') ? `https:${raw}` : raw;
+    if (!url || !/^https?:\/\//.test(url) || /cms\/static\/baike\.png/i.test(url)) continue;
+    const width = Number(picture?.width || 0);
+    const height = Number(picture?.height || 0);
+    if (width > 0 && height > 0 && height < width * 1.1) continue;
+    return url;
+  }
+  return '';
+}
+
 export async function searchBaike(env: Env, query: MetadataQuery): Promise<MetadataResult | null> {
   if (!query.title.trim()) return null;
   const settings = await getSettings(env.DB);
@@ -404,8 +430,7 @@ export async function searchBaike(env: Env, query: MetadataQuery): Promise<Metad
     title,
     author,
     description,
-    // 移动版百科的 og:image 固定是站点 logo（bkssl.bdimg.com/cms/static/baike.png），不能当书籍封面
-    coverUrl: '',
+    coverUrl: extractCoverUrl(page),
     publisher: publisher || '百度百科',
     year: firstPublishedAt ? String(new Date(firstPublishedAt).getUTCFullYear()) : '',
     category: [type, serialLabel].filter(Boolean).join(' / '),

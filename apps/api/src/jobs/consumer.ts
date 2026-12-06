@@ -9,8 +9,8 @@ import { processParseJob } from '../services/parse-service';
 import { processEnrichJob } from '../services/enrich-service';
 import { processIndexJob } from '../services/index-service';
 import { processS3ScanJob } from '../services/storage-service';
-import { processOrganizeJob } from '../services/storage-organize-service';
-import { processAuditJob } from '../services/ai-audit-service';
+import { processOrganizeJob, processStorageCleanupJob } from '../services/storage-organize-service';
+import { isAuditGroup, processAuditJob, processAuditGroupMerge } from '../services/ai-audit-service';
 
 const DAY = 24 * 60 * 60 * 1000;
 /** 单个任务最多执行 12 分钟，早于 Queue 消费者 15 分钟墙钟限制，让状态能正常回写。 */
@@ -161,6 +161,11 @@ async function execute(env: Env, message: JobMessage): Promise<void> {
     case 'organize':
       await processOrganizeJob(env, { bookId: message.bookId, options: message.options });
       return;
+    case 'storage_cleanup': {
+      const afterId = typeof message.options?.afterId === 'string' ? message.options.afterId : '';
+      await processStorageCleanupJob(env, afterId);
+      return;
+    }
     case 'cleanup':
       await runCleanup(env);
       return;
@@ -169,6 +174,12 @@ async function execute(env: Env, message: JobMessage): Promise<void> {
       if (!runId) throw new Error('ai_audit 缺少 runId');
       const cursor = typeof message.options?.cursor === 'string' ? message.options.cursor : '';
       await processAuditJob(env, runId, cursor);
+      return;
+    }
+    case 'ai_audit_merge': {
+      const group = typeof message.options?.group === 'string' ? message.options.group : '';
+      if (!isAuditGroup(group)) throw new Error('ai_audit_merge 缺少有效的 group');
+      await processAuditGroupMerge(env, group);
       return;
     }
     default:
@@ -184,7 +195,9 @@ const PARALLEL: Partial<Record<JobType, number>> = {
   s3_scan: 1,
   organize: 2,
   cleanup: 1,
-  ai_audit: 1
+  ai_audit: 1,
+  ai_audit_merge: 1,
+  storage_cleanup: 1
 };
 
 async function processOne(env: Env, message: { body: JobMessage; ack: () => void; retry: (options?: { delaySeconds?: number }) => void }): Promise<void> {

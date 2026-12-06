@@ -38,3 +38,11 @@ export function enqueueScan(env: Env, sourceId: string, cursor?: string | null):
 export function enqueueOrganize(env: Env, options?: Record<string, unknown>): Promise<string> {
   return enqueueJob(env, 'organize', { options });
 }
+
+export function enqueueOrganizeBook(env: Env, bookId: string): Promise<string> {
+  return enqueueJob(env, 'organize', { bookId });
+}
+
+export function enqueueStorageCleanup(env: Env, afterId = ''): Promise<string> {
+  return enqueueJob(env, 'storage_cleanup', { options: { afterId } });
+}

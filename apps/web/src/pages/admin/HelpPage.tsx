@@ -6,6 +6,58 @@ interface GlossaryGroup {
   items: Array<{ term: string; desc: string }>;
 }
 
+interface QuickStep {
+  phase: string;
+  source: string;
+  ai: string;
+  trigger: string;
+}
+
+const QUICK_FLOW: QuickStep[] = [
+  {
+    phase: '导入：书名 / 作者',
+    source: '文件名规则：《书名》、作者：xxx、[作者]书名、书名 - 作者',
+    ai: '不调 AI',
+    trigger: '确定性规则；规则命中越明确，置信度越高'
+  },
+  {
+    phase: '解析：书名 / 作者 / 简介 / 封面',
+    source: '正文开头「书名：」「作者：」「简介：」显式标签；EPUB 的 OPF 元数据与内嵌封面',
+    ai: '不调 AI',
+    trigger: '只认明确写出的标签，没写就留空'
+  },
+  {
+    phase: '补全一：基础信息识别',
+    source: '文件名 + 正文开头，识别书名、作者、别名、版本与初步分类',
+    ai: '调用 AI',
+    trigger: '置信度 < 0.8，或没有作者；书名以文件名为准，缺失字段留空禁止编造'
+  },
+  {
+    phase: '补全二：主角名识别',
+    source: '正文开头若干字符',
+    ai: '调用 AI',
+    trigger: '基础信息识别后仍然没有作者；与置信度无关，用于百科旁证'
+  },
+  {
+    phase: '补全三：可信源',
+    source: '百度百科优先，失败回退起点',
+    ai: '不调 AI',
+    trigger: '百科需通过书名、小说类型、作者一致性或主角名旁证校验'
+  },
+  {
+    phase: '补全四：AI 补全',
+    source: '可信源结果 + 正文片段，补齐分类、简介、标签、连载状态',
+    ai: '调用 AI',
+    trigger: '简介缺失、标签少于 2 个或分类缺失；不是只在可信源全部失败时才执行'
+  },
+  {
+    phase: '发布与存储',
+    source: '置信度、封面与当前分类',
+    ai: '不调 AI',
+    trigger: '达到自动发布阈值则发布，否则待审核；分类确定后生成存储文件名'
+  }
+];
+
 const GLOSSARY: GlossaryGroup[] = [
   {
     title: '书籍状态',
@@ -40,12 +92,20 @@ const GLOSSARY: GlossaryGroup[] = [
     title: '识别与补全',
     items: [
       {
+        term: '解析阶段',
+        desc: '解析任务读取原始文件、识别编码并切分章节，同时从正文开头嗅探「书名：」「作者：」「简介：」显式标签；EPUB 额外读取 OPF 元数据和内嵌封面。这一步只使用规则和文件内明确写出的信息，不调用 AI。'
+      },
+      {
+        term: '书名空格',
+        desc: '文件名或正文里的「轮 回 乐 园」会在解析、补全和存储整理时去掉中文之间的空格，英文与数字之间的空格保留。存量书重新补全即可修正书名，并用「重新整理存储」同步重命名文件。'
+      },
+      {
         term: '基础信息识别',
-        desc: '把文件名和正文开头交给 AI，识别书名、作者、别名、分类、标签、版本与连载状态。书名以文件名为准；作者等信息可以来自文件名或正文开头中明确写出的内容，没有明确写出时 AI 会留空，不会猜测编造。'
+        desc: '把文件名和正文开头交给 AI，识别书名、作者、别名、分类、标签、版本与连载状态。触发条件是「置信度 < 0.8 或没有作者」，有作者且置信度够高时不会调用。书名以文件名为准；其他字段只在文件名或正文开头明确写出时采用，没写就留空，禁止猜测编造。'
       },
       {
         term: '主角名识别',
-        desc: '只在「文件名和正文都没有作者」时触发。截取正文开头若干字符交给 AI 提取主角名，用于百度百科词条旁证校验；不是用来生成简介。'
+        desc: '只在基础信息识别后仍然没有作者时触发，与置信度无关。截取正文开头若干字符交给 AI 提取主角名，用于百度百科词条旁证校验；不是用来生成简介。'
       },
       {
         term: '可信源',
@@ -61,11 +121,11 @@ const GLOSSARY: GlossaryGroup[] = [
       },
       {
         term: 'AI 补全',
-        desc: '在可信源之后补齐分类、简介、标签与连载状态。标签只能从后台「AI 标签清单」中选择；可信源标签采用覆盖模式，不会与 AI 标签混合。'
+        desc: '在可信源之后执行，但当简介缺失、标签少于 2 个或分类缺失时就会补，不是「可信源全部失败」才执行。标签只能从后台「AI 标签清单」中选择；可信源标签采用覆盖模式，不会与 AI 标签混合。'
       },
       {
         term: '置信度与自动发布阈值',
-        desc: '置信度综合文件名规则、AI 判断、可信源命中和元数据完整度计算。达到「自动发布阈值」且具备封面时自动发布，否则进入待审核。'
+        desc: '文件名规则按证据给分：书名号 + 作者 0.96；只有书名号 0.82；作者 + 多段 0.88；作者 + 单段 0.78；多段无作者 0.62；单段 0.45。置信度 < 0.8 或没有作者会触发基础信息识别；确认度更高的 AI/可信源结果会继续抬升分数。达到「自动发布阈值」且具备封面时自动发布，否则进入待审核。'
       },
       {
         term: '字段锁定',
@@ -90,11 +150,11 @@ const GLOSSARY: GlossaryGroup[] = [
       },
       {
         term: 'AI 整理 / AI 查重',
-        desc: '先按书名、作者、文件大小等规则判断重复；规则拿不准时再调用 AI 判断是否同一部作品。它不会合并书籍，只输出待处理结果供人工确认。'
+        desc: '先按书名、作者、文件大小等规则判断重复；规则拿不准时再调用 AI 判断是否同一部作品。结果按「书名与作者一致」「书名相同」「同作者同体积」「同作者书名相近」「AI 确认重复」分组，可对某一组一键合并。一键合并会保留信息更完整的一本：已发布 > 已隐藏 > 待审核 > 待补全 > 已导入，再比较章节数、字数、体积，另一本归档。'
       },
       {
         term: '问题数据',
-        desc: '按规则集中扫描可疑数据，例如百科 logo 封面、百科作者不符、百科作者未校验、补全卡住、解析卡住。支持勾选后批量重跑补全或解析。'
+        desc: '按规则集中扫描可疑数据，例如百科 logo 封面、百科作者不符、百科作者未校验、书名含空格、补全卡住、解析卡住。支持勾选后批量重跑补全或解析；书名含空格重跑补全后会规范书名并重新整理存储文件名。'
       },
       {
         term: '合并',
@@ -106,7 +166,15 @@ const GLOSSARY: GlossaryGroup[] = [
       },
       {
         term: '存储整理',
-        desc: '上传时文件先放在 inbox/。分类确定后，自动移动到 library/分类/bookId/ 并按「书名 - 作者」重命名。关闭整理开关后保留 inbox 原路径。'
+        desc: '上传时文件先放在 inbox/。分类确定后，自动移动到 library/分类/bookId/ 并按「书名 - 作者（版本）.ext」重命名。关闭整理开关后保留 inbox 原路径。存储文件名在这里生成；修改书名或作者后，重新补全或执行「整理已有书籍」才会按新元数据重命名，书籍详情也有「重新整理存储」按钮。'
+      },
+      {
+        term: '存储用量统计',
+        desc: '后台「存储与 AI」显示的是 D1 中登记的书籍原文大小，不含章节分块（derived/）、封面、归档/合并书籍与历史残留。R2 控制台统计整个桶的实际占用，所以会明显更大；归档/合并书籍会在后台单独另计。章节分块相当于把正文再写一份到 R2，通常是差距的主要部分。'
+      },
+      {
+        term: '清理归档文件',
+        desc: '合并只会归档源书，不会自动删除它的原文、章节分块与封面。存储与 AI 页的「清理归档文件」可删除这些 R2 对象来释放空间，D1 记录保留，但归档书之后无法直接恢复原文；当前在用书籍的章节分块不会被清理。'
       }
     ]
   },
@@ -127,7 +195,7 @@ const GLOSSARY: GlossaryGroup[] = [
       },
       {
         term: '解析 / 补全 / 索引 / 存储扫描',
-        desc: '解析负责原文切章；补全负责元数据与封面；索引负责搜索与 Open API 数据；存储扫描负责从 S3 兼容存储发现新文件。它们都在同一个任务队列中执行。'
+        desc: '解析负责原文切章；补全负责元数据与封面；索引负责搜索与 Open API 数据；存储扫描负责从 S3 兼容存储发现新文件；AI 整理合并与归档清理分别负责批量合并重复书、清理归档书籍的 R2 文件。它们都在同一个任务队列中执行，任务中心会显示中文类型名。'
       }
     ]
   }
@@ -241,12 +309,45 @@ export function HelpPage() {
       />
 
       <div className="mb-4 flex flex-wrap gap-2">
+        <a href="#quick" className="btn-ghost btn-sm">
+          <Sparkles className="h-3.5 w-3.5" /> 识别流程速查
+        </a>
         <a href="#glossary" className="btn-ghost btn-sm">
           <LifeBuoy className="h-3.5 w-3.5" /> 名词与动作
         </a>
         <a href="#lifecycle" className="btn-ghost btn-sm">
           <ListOrdered className="h-3.5 w-3.5" /> 书籍全生命周期
         </a>
+      </div>
+
+      <div id="quick" className="mb-6 scroll-mt-24">
+        <AdminPanel
+          title="识别流程速查"
+          description="按执行先后排列：哪一步用什么信息、是否调用 AI、触发条件是什么。"
+        >
+          <div className="overflow-x-auto">
+            <table className="table-dense">
+              <thead>
+                <tr>
+                  <th className="w-40">阶段</th>
+                  <th>使用的信息</th>
+                  <th className="w-20">是否 AI</th>
+                  <th className="w-72">触发条件</th>
+                </tr>
+              </thead>
+              <tbody>
+                {QUICK_FLOW.map(step => (
+                  <tr key={step.phase}>
+                    <td className="font-medium text-ink-900">{step.phase}</td>
+                    <td className="text-ink-500">{step.source}</td>
+                    <td className={step.ai === '调用 AI' ? 'text-vermilion-dark' : 'text-ink-300'}>{step.ai}</td>
+                    <td className="text-ink-500">{step.trigger}</td>
+                  </tr>
+                ))}
+              </tbody>
+            </table>
+          </div>
+        </AdminPanel>
       </div>
 
       <div id="glossary" className="mb-6 scroll-mt-24">

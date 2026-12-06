@@ -45,6 +45,7 @@ interface StorageOverview {
     pendingBooks: number;
   }>;
   uncategorized: { books: number; bytes: number };
+  archived: { books: number; bytes: number };
 }
 
 const EMPTY_FORM = {
@@ -62,6 +63,7 @@ const EMPTY_FORM = {
 export function SourcesPage() {
   const queryClient = useQueryClient();
   const [modal, setModal] = useState<{ open: boolean; editing?: SourceRow }>({ open: false });
+  const [cleanupOpen, setCleanupOpen] = useState(false);
   const [form, setForm] = useState({ ...EMPTY_FORM });
 
   const sources = useQuery({
@@ -81,6 +83,16 @@ export function SourcesPage() {
       await queryClient.invalidateQueries({ queryKey: ['admin'] });
     },
     onError: error => toast.error(error instanceof Error ? error.message : '整理任务创建失败')
+  });
+
+  const cleanup = useMutation({
+    mutationFn: () => postJson('/api/admin/storage/cleanup-archived'),
+    onSuccess: async () => {
+      toast.success('归档文件清理任务已入队，可在任务中心查看进度');
+      setCleanupOpen(false);
+      await queryClient.invalidateQueries({ queryKey: ['admin'] });
+    },
+    onError: error => toast.error(error instanceof Error ? error.message : '清理任务创建失败')
   });
 
   const refresh = () => queryClient.invalidateQueries({ queryKey: ['admin'] });
@@ -206,6 +218,11 @@ export function SourcesPage() {
             </div>
           ))}
         </div>
+        <p className="mt-3 rounded-xl border border-ink-900/10 bg-white/40 px-4 py-3 text-[11px] leading-relaxed text-ink-300">
+          这里统计的是 D1 中登记的书籍原文大小，不含章节分块（derived/）、封面、归档/合并书籍
+          {storage.data?.archived.books ? `（另计 ${storage.data.archived.books} 本 · ${formatFileSize(storage.data.archived.bytes)}）` : ''}
+          与历史残留。Cloudflare R2 控制台统计的是整个桶的实际占用，包含以上全部内容，所以通常会比这里大。
+        </p>
         {storage.isLoading ? <p className="mt-3 text-[11px] text-ink-300">正在统计存储…</p> : null}
       </AdminPanel>
 
@@ -264,6 +281,32 @@ export function SourcesPage() {
             还没有已分类的书籍。上传后 AI 会自动分类并移动到对应目录。
           </p>
         ) : null}
+      </AdminPanel>
+
+      <AdminPanel
+        className="mt-4"
+        title="存储清理"
+        description="合并只会归档源书，不会自动删除它的原始文件、章节分块与封面，这是 R2 实际占用高于后台原文统计的主要原因之一。"
+      >
+        <div className="flex flex-wrap items-center justify-between gap-3">
+          <div className="text-xs leading-relaxed text-ink-500">
+            当前有归档/合并书籍{' '}
+            <b className="text-ink-900">{storage.data?.archived.books || 0}</b> 本 · 原文约{' '}
+            <b className="text-ink-900">{formatFileSize(storage.data?.archived.bytes || 0)}</b>
+            {storage.data?.archived.books ? '，可清理它们在 R2 中的原文、分块与封面，D1 记录会保留。' : '，暂无可清理内容。'}
+          </div>
+          <Button
+            size="sm"
+            variant="ghost"
+            disabled={!storage.data?.archived.books}
+            onClick={() => setCleanupOpen(true)}
+          >
+            <Trash2 className="h-3.5 w-3.5" /> 清理归档文件
+          </Button>
+        </div>
+        <p className="mt-3 text-[11px] leading-relaxed text-ink-300">
+          清理后归档书将无法直接恢复原文或封面；当前在用书籍的章节分块（derived/）不会被清理，所以 R2 实际占用仍会大于这里的原文统计。
+        </p>
       </AdminPanel>
 
       <div className="mb-2 mt-6 flex items-center justify-between">
@@ -338,6 +381,30 @@ export function SourcesPage() {
           全部失败时会用 AI 生成简介，并用生成的 SVG 封面兜底。
         </p>
       </AdminPanel>
+
+      <Modal
+        open={cleanupOpen}
+        onOpenChange={setCleanupOpen}
+        title="清理归档/合并书籍的 R2 文件"
+        description="此操作不可撤销，但 D1 中的归档记录会保留。"
+        footer={
+          <>
+            <Button variant="ghost" size="sm" onClick={() => setCleanupOpen(false)}>取消</Button>
+            <Button variant="danger" size="sm" loading={cleanup.isPending} onClick={() => cleanup.mutate()}>
+              确认清理
+            </Button>
+          </>
+        }
+      >
+        <div className="space-y-3 text-xs leading-relaxed text-ink-500">
+          <p>
+            将删除 <b className="text-ink-900">{storage.data?.archived.books || 0}</b> 本归档/合并书籍的原始文件、章节分块与封面，
+            预计释放约 <b className="text-ink-900">{formatFileSize(storage.data?.archived.bytes || 0)}</b> 原文空间，分块与封面另计。
+          </p>
+          <p>清理后这些书无法直接恢复原文或封面；如果以后需要，只能重新导入。</p>
+          <p>任务在后台分批执行，可在任务中心查看进度；处理完仍有剩余会自动继续。</p>
+        </div>
+      </Modal>
 
       <Modal
         open={modal.open}

@@ -13,7 +13,7 @@ import { parseEpub } from '../pipelines/epub';
 import { uploadCoverBytes } from '../providers/covers';
 import { enqueueEnrich } from './jobs';
 import { getSettings, settingNumber } from '../repositories/settings';
-import { normalizeTitleKey } from '@inkseek/shared';
+import { normalizeTitleKey, collapseCjkSpaces } from '@inkseek/shared';
 
 /** 流式解析的硬上限，防止异常超大文件无限占用队列时间。 */
 const MAX_TXT_PARSE_BYTES = 120 * 1024 * 1024;
@@ -157,10 +157,11 @@ export async function processParseJob(env: Env, bookId: string): Promise<void> {
 
     let nextTitle = book.title;
     if (!locks.includes('title')) {
-      if (embeddedTitle.length >= 2 && (filenameConfidence < 0.8 || formattedDifferent(book.title, embeddedTitle))) {
-        if (embeddedTitle.length <= 120) nextTitle = embeddedTitle;
-      } else if (!book.title && embeddedTitle) {
-        nextTitle = embeddedTitle;
+      const sniffedTitle = collapseCjkSpaces(embeddedTitle);
+      if (sniffedTitle.length >= 2 && (filenameConfidence < 0.8 || formattedDifferent(book.title, sniffedTitle))) {
+        if (sniffedTitle.length <= 120) nextTitle = sniffedTitle;
+      } else if (!book.title && sniffedTitle) {
+        nextTitle = sniffedTitle;
       }
     }
     if (nextTitle && nextTitle !== book.title) {
@@ -169,7 +170,7 @@ export async function processParseJob(env: Env, bookId: string): Promise<void> {
     }
 
     if (!locks.includes('author')) {
-      const authorName = embeddedAuthor || '';
+      const authorName = collapseCjkSpaces(embeddedAuthor || '');
       if (authorName && (!book.author_name || filenameConfidence < 0.8)) {
         const author = await ensureAuthor(env.DB, authorName);
         if (author) updates.author_id = author.id;

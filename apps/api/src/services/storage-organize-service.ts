@@ -6,6 +6,8 @@ import { getSettings, settingBool } from '../repositories/settings';
 import { recordEnrichment } from '../repositories/enrichment';
 import { detectEdition } from '../lib/edition';
 import { enqueueJob } from './jobs';
+import { collapseCjkSpaces } from '@inkseek/shared';
+import { deleteR2Prefix } from '../lib/r2';
 
 export interface StorageCategorySummary {
   id: string;
@@ -29,18 +31,19 @@ export interface StorageOverview {
   }>;
   categories: StorageCategorySummary[];
   uncategorized: { books: number; bytes: number };
+  archived: { books: number; bytes: number };
 }
 
 export async function buildStorageOverview(env: Env): Promise<StorageOverview> {
   const settings = await getSettings(env.DB);
-  const [privateStats, publicStats, categories, uncategorized] = await Promise.all([
+  const [privateStats, publicStats, categories, uncategorized, archivedStats] = await Promise.all([
     env.DB.prepare(
       `SELECT
         COUNT(*) AS books,
         COALESCE(SUM(file_size), 0) AS bytes,
         SUM(CASE WHEN file_key LIKE 'inbox/%' OR file_key LIKE 'originals/%' THEN 1 ELSE 0 END) AS inbox_books,
         SUM(CASE WHEN file_key LIKE 'library/%' THEN 1 ELSE 0 END) AS library_books
-       FROM books WHERE merged_into IS NULL`
+       FROM books WHERE merged_into IS NULL AND status != 'archived'`
     ).first<{ books: number; bytes: number; inbox_books: number; library_books: number }>(),
     env.DB.prepare(
       `SELECT COUNT(*) AS covers FROM books WHERE cover_key IS NOT NULL AND merged_into IS NULL`
@@ -52,7 +55,7 @@ export async function buildStorageOverview(env: Env): Promise<StorageOverview> {
         SUM(CASE WHEN b.file_key LIKE 'library/%' THEN 1 ELSE 0 END) AS organized_books,
         SUM(CASE WHEN b.file_key NOT LIKE 'library/%' THEN 1 ELSE 0 END) AS pending_books
        FROM categories c
-       JOIN books b ON b.category_id = c.id AND b.merged_into IS NULL
+       JOIN books b ON b.category_id = c.id AND b.merged_into IS NULL AND b.status != 'archived'
        GROUP BY c.id
        ORDER BY books DESC, c.sort ASC`
     ).all<{
@@ -66,7 +69,11 @@ export async function buildStorageOverview(env: Env): Promise<StorageOverview> {
     }>(),
     env.DB.prepare(
       `SELECT COUNT(*) AS books, COALESCE(SUM(file_size), 0) AS bytes
-       FROM books WHERE category_id IS NULL AND merged_into IS NULL`
+       FROM books WHERE category_id IS NULL AND merged_into IS NULL AND status != 'archived'`
+    ).first<{ books: number; bytes: number }>(),
+    env.DB.prepare(
+      `SELECT COUNT(*) AS books, COALESCE(SUM(file_size), 0) AS bytes
+       FROM books WHERE merged_into IS NOT NULL OR status = 'archived'`
     ).first<{ books: number; bytes: number }>()
   ]);
 
@@ -74,6 +81,8 @@ export async function buildStorageOverview(env: Env): Promise<StorageOverview> {
   const inboxBooks = privateStats?.inbox_books || 0;
   const libraryBooks = privateStats?.library_books || 0;
   const covers = publicStats?.covers || 0;
+  const archivedBooks = archivedStats?.books || 0;
+  const archivedBytes = archivedStats?.bytes || 0;
 
   return {
     organizeEnabled: settingBool(settings, 'organize_by_category', true),
@@ -84,7 +93,9 @@ export async function buildStorageOverview(env: Env): Promise<StorageOverview> {
         role: '原文与章节分块（私有）',
         books,
         bytes: privateStats?.bytes || 0,
-        detail: `待整理 ${inboxBooks} 本 · 已入分类目录 ${libraryBooks} 本`
+        detail: `待整理 ${inboxBooks} 本 · 已入分类目录 ${libraryBooks} 本${
+          archivedBooks ? ` · 归档/合并另计 ${archivedBooks} 本` : ''
+        }`
       },
       {
         binding: 'MEDIA_PUBLIC',
@@ -107,6 +118,10 @@ export async function buildStorageOverview(env: Env): Promise<StorageOverview> {
     uncategorized: {
       books: uncategorized?.books || 0,
       bytes: uncategorized?.bytes || 0
+    },
+    archived: {
+      books: archivedBooks,
+      bytes: archivedBytes
     }
   };
 }
@@ -116,7 +131,7 @@ export async function buildStorageOverview(env: Env): Promise<StorageOverview> {
  * 同时按「书名 - 作者」规范化文件名；只复制一次原文，成功后更新 D1，再删旧对象。
  */
 function safeNamePart(value: string): string {
-  return value
+  return collapseCjkSpaces(value)
     .replace(/[\\/:*?"<>|\u0000-\u001f]/g, '_')
     .replace(/\s+/g, ' ')
     .trim()
@@ -251,4 +266,61 @@ export async function processOrganizeJob(
       options: { rebuild: true, afterId: rows.results[rows.results.length - 1]!.id }
     });
   }
+}
+
+const CLEANUP_BATCH_SIZE = 30;
+
+/**
+ * 清理已归档/合并书籍在 R2 中的原文、章节分块与封面，保留 D1 记录。
+ * 合并只归档不删文件，长期会占大量空间；该任务按 id 游标分批执行，避免单次超时。
+ */
+export async function processStorageCleanupJob(
+  env: Env,
+  afterId = ''
+): Promise<{ cleaned: number; nextCursor: string | null }> {
+  const rows = await env.DB.prepare(
+    `SELECT id, file_key, cover_key FROM books
+     WHERE (merged_into IS NOT NULL OR status = 'archived')
+       AND (file_key IS NOT NULL OR cover_key IS NOT NULL)
+       AND id > ?
+     ORDER BY id ASC LIMIT ?`
+  )
+    .bind(afterId, CLEANUP_BATCH_SIZE)
+    .all<{ id: string; file_key: string | null; cover_key: string | null }>();
+
+  let cleaned = 0;
+  for (const row of rows.results) {
+    try {
+      if (row.file_key) await env.MEDIA_PRIVATE.delete(row.file_key).catch(() => undefined);
+      await deleteR2Prefix(env.MEDIA_PRIVATE, `inbox/${row.id}/`);
+      await deleteR2Prefix(env.MEDIA_PRIVATE, `originals/${row.id}/`);
+      if (row.file_key?.startsWith('library/')) {
+        const parts = row.file_key.split('/');
+        if (parts[2] === row.id) await deleteR2Prefix(env.MEDIA_PRIVATE, `library/${parts[1]}/${row.id}/`);
+      }
+      await deleteR2Prefix(env.MEDIA_PRIVATE, `derived/${row.id}/`);
+      await deleteR2Prefix(env.MEDIA_PUBLIC, `covers/${row.id}/`);
+      await env.DB.prepare('DELETE FROM cover_candidates WHERE book_id = ?').bind(row.id).run();
+      await updateBookRow(env.DB, row.id, {
+        file_key: null,
+        file_size: 0,
+        cover_key: null,
+        cover_source: null,
+        updated_at: Date.now()
+      });
+      cleaned += 1;
+    } catch (error) {
+      console.error('[inkseek] storage cleanup failed', {
+        bookId: row.id,
+        error: error instanceof Error ? error.message : String(error)
+      });
+    }
+  }
+
+  const last = rows.results[rows.results.length - 1];
+  const nextCursor = rows.results.length === CLEANUP_BATCH_SIZE && last ? last.id : null;
+  if (nextCursor) {
+    await enqueueJob(env, 'storage_cleanup', { options: { afterId: nextCursor } });
+  }
+  return { cleaned, nextCursor };
 }

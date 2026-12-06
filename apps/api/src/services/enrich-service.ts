@@ -13,7 +13,7 @@ import { runMetadataProviders, parseProviderSetting, type ProviderRun } from '..
 import { downloadCoverToR2, uploadGeneratedCover } from '../providers/covers';
 import { sampleText, stripFootnotes } from '../lib/text';
 import { detectEdition } from '../lib/edition';
-import { normalizeTitleKey } from '@inkseek/shared';
+import { normalizeTitleKey, collapseCjkSpaces } from '@inkseek/shared';
 import { indexBook } from './index-service';
 import { organizeBookStorage } from './storage-organize-service';
 
@@ -205,11 +205,16 @@ export async function processEnrichJob(
   }
 
   // 1.5 文件名识别没有作者时，从正文开头识别主角名，供百科校验使用
+  // 先规范书名/作者中的中日韩空格，避免「轮 回 乐 园」搜不到百科；锁定字段保持原值
+  const queryTitle = collapseCjkSpaces(title);
+  const queryAuthor = collapseCjkSpaces(authorName);
+  if (!locks.includes('title')) title = queryTitle;
+  if (!locks.includes('author')) authorName = queryAuthor;
   if (aiEnabled && !authorName && !locks.includes('author')) {
     const openingChars = Math.min(8000, Math.max(200, Math.round(settingNumber(settings, 'ai_opening_chars', 5000))));
     const opening = await readOpening(env, book.id, openingChars);
     if (opening) {
-      const identified = await identifyProtagonistWithAi(env, { bookId: book.id, title, opening });
+      const identified = await identifyProtagonistWithAi(env, { bookId: book.id, title: queryTitle, opening });
       if (identified) {
         if (identified.result.protagonist) protagonist = identified.result.protagonist;
         await recordEnrichment(env.DB, {
@@ -231,7 +236,7 @@ export async function processEnrichJob(
   // 2. 元数据抓取
   const providerRuns: ProviderRun[] = await runMetadataProviders(
     env,
-    { title, author: authorName, protagonist: protagonist || undefined },
+    { title: queryTitle, author: queryAuthor, protagonist: protagonist || undefined },
     parseProviderSetting(settings.metadata_providers)
   );
   for (const run of providerRuns) {
@@ -387,12 +392,13 @@ export async function processEnrichJob(
   // 6. 分类兜底与作者落库
   const edition = detectEdition(book.raw_filename, title) || aiEdition;
   if (edition) metadata.edition = edition;
+  const finalAuthor = locks.includes('author') ? authorName : collapseCjkSpaces(authorName);
   let category = categoryLocked && book.category_id
     ? categories.find(item => item.id === book.category_id) || null
     : matchCategory(categories, categoryName);
   let authorId = book.author_id;
-  if (authorName) {
-    const author = await ensureAuthor(env.DB, authorName);
+  if (finalAuthor) {
+    const author = await ensureAuthor(env.DB, finalAuthor);
     if (author) authorId = author.id;
   }
 
@@ -427,9 +433,10 @@ export async function processEnrichJob(
     status = 'pending_review';
   }
 
+  const finalTitle = locks.includes('title') ? title : collapseCjkSpaces(title);
   const updates: Record<string, unknown> = {
-    title,
-    normalized_title: normalizeTitleKey(title) || title,
+    title: finalTitle,
+    normalized_title: normalizeTitleKey(finalTitle) || finalTitle,
     author_id: authorId,
     description: description || null,
     category_id: category?.id || null,
@@ -461,7 +468,7 @@ export async function processEnrichJob(
         id: book.id,
         file_key: book.file_key,
         title,
-        author_name: authorName || null,
+        author_name: finalAuthor || null,
         raw_filename: book.raw_filename
       },
       category,

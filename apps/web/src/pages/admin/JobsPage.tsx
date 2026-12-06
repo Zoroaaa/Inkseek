@@ -30,6 +30,26 @@ interface JobsResponse {
 
 const PAGE_SIZE = 30;
 
+const JOB_TYPE_LABELS: Record<string, string> = {
+  parse: '解析',
+  enrich: '补全',
+  index: '索引',
+  s3_scan: '存储扫描',
+  organize: '存储整理',
+  cleanup: '日常清理',
+  ai_audit: 'AI 整理',
+  ai_audit_merge: 'AI 整理合并',
+  storage_cleanup: '归档清理'
+};
+
+const JOB_STATUS_LABELS: Record<string, string> = {
+  queued: '排队中',
+  running: '执行中',
+  success: '成功',
+  failed: '失败',
+  dead: '已放弃'
+};
+
 export function JobsPage() {
   const queryClient = useQueryClient();
   const [page, setPage] = useState(1);
@@ -133,7 +153,7 @@ export function JobsPage() {
                 <tbody>
                   {jobs.data.items.map(job => (
                     <tr key={job.id}>
-                      <td className="font-medium text-ink-900">{job.type}</td>
+                      <td className="font-medium text-ink-900">{JOB_TYPE_LABELS[job.type] || job.type}</td>
                       <td>
                         <span
                           className={cn(
@@ -145,7 +165,7 @@ export function JobsPage() {
                             job.status === 'running' && !job.stale && 'border-sky-500/20 bg-sky-500/10 text-sky-700'
                           )}
                         >
-                          {job.stale ? '僵死' : job.status}
+                          {job.stale ? '僵死' : JOB_STATUS_LABELS[job.status] || job.status}
                         </span>
                       </td>
                       <td>{job.attempts} / {job.maxAttempts}</td>

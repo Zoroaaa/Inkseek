@@ -26,6 +26,11 @@ export function normalizeTitleKey(title: string): string {
     .replace(/[\s·・:：\-–—_.,!?()[\]{}'"“”‘’「」『』、。，《》<>/\\|]/g, '');
 }
 
+/** 去掉中日韩字符之间的空格，保留英文、数字之间的空格。 */
+export function collapseCjkSpaces(value: string): string {
+  return value.replace(/([\u3400-\u4dbf\u4e00-\u9fff])\s+(?=[\u3400-\u4dbf\u4e00-\u9fff])/g, '$1');
+}
+
 export function formatDate(timestamp: number | null | undefined): string {
   if (!timestamp) return '—';
   const date = new Date(timestamp);

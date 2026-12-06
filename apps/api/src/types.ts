@@ -33,7 +33,16 @@ export interface Variables {
 
 export type AppEnv = { Bindings: Env; Variables: Variables };
 
-export type JobType = 'parse' | 'enrich' | 's3_scan' | 'index' | 'organize' | 'cleanup' | 'ai_audit';
+export type JobType =
+  | 'parse'
+  | 'enrich'
+  | 's3_scan'
+  | 'index'
+  | 'organize'
+  | 'cleanup'
+  | 'ai_audit'
+  | 'ai_audit_merge'
+  | 'storage_cleanup';
 
 export interface JobMessage {
   jobId: string;

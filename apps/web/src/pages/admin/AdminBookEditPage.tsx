@@ -188,7 +188,9 @@ export function AdminBookEditPage() {
           ? '重新补全任务已入队'
           : name === 're-parse'
             ? '重新解析任务已入队，完成后会自动补全元数据'
-            : '操作已提交';
+            : name === 'organize'
+              ? '存储整理任务已入队，完成后会按当前书名与作者重命名文件'
+              : '操作已提交';
       toast.success(message);
       setConfirmAction(null);
       await refresh();
@@ -449,6 +451,16 @@ export function AdminBookEditPage() {
                 <BookOpen className="h-3.5 w-3.5" /> 前台查看
               </Link>
               <a href={`/api/admin/books/${data.id}`} className="btn-ghost btn-sm" target="_blank">API</a>
+              <Button
+                variant="ghost"
+                size="sm"
+                loading={action.isPending}
+                disabled={!data.categoryId}
+                onClick={() => action.mutate('organize')}
+                title={data.categoryId ? '按当前书名与作者重新生成存储文件名' : '请先设置分类'}
+              >
+                <RefreshCw className="h-3.5 w-3.5" /> 重新整理存储
+              </Button>
             </div>
           </AdminPanel>
 

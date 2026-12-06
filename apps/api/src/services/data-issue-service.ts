@@ -2,6 +2,7 @@ import { safeJsonParse } from '@inkseek/shared';
 import type { Env } from '../types';
 import { coverUrl } from '../repositories/books';
 import { authorSimilarity } from '../providers/metadata/types';
+import { collapseCjkSpaces } from '@inkseek/shared';
 
 export type DataIssueSeverity = 'error' | 'warning';
 
@@ -128,6 +129,26 @@ async function scanBaikeAuthors(
   return { items: matched.slice(start, start + pageSize), total: matched.length };
 }
 
+/** 书名中日韩字符之间带空格（例如「轮 回 乐 园」），重跑补全会规范书名。 */
+async function scanCjkTitleSpaces(env: Env, page: number, pageSize: number): Promise<ScanResult> {
+  const rows = await env.DB.prepare(
+    `SELECT b.id, b.title, a.name AS author_name, b.cover_key, b.status, b.updated_at
+     FROM books b
+     LEFT JOIN authors a ON a.id = b.author_id
+     WHERE b.merged_into IS NULL AND b.status != 'archived' AND b.title LIKE '% %'
+     ORDER BY b.updated_at DESC
+     LIMIT 5000`
+  ).all<IssueBookRow>();
+  const matched = rows.results.filter(row => collapseCjkSpaces(row.title) !== row.title);
+  const start = (page - 1) * pageSize;
+  return {
+    items: matched
+      .slice(start, start + pageSize)
+      .map(row => toItem(row, 'title_cjk_spaces', `当前书名：${row.title}`)),
+    total: matched.length
+  };
+}
+
 async function scanStuckBooks(
   env: Env,
   status: 'enriching' | 'imported',
@@ -153,7 +174,6 @@ async function scanStuckBooks(
     .all<IssueBookRow>();
   return { items: rows.results.map(row => toItem(row, issue, detail)), total: count?.count ?? 0 };
 }
-
 /**
  * 问题规则注册表。新增规则时只需在这里加一项，前端标签页会自动出现。
  * scan 返回当前规则命中的书籍，按 page/pageSize 自行分页。
@@ -182,6 +202,14 @@ const RULES: DataIssueRule[] = [
     severity: 'warning',
     action: 're-enrich',
     scan: (env, page, pageSize) => scanBaikeAuthors(env, 'baike_author_unverified', page, pageSize)
+  },
+  {
+    id: 'title_cjk_spaces',
+    label: '书名含空格',
+    description: '书名中中日韩字符之间有空格，例如「轮 回 乐 园」。重跑补全会规范书名、重新索引并整理存储文件名。',
+    severity: 'warning',
+    action: 're-enrich',
+    scan: scanCjkTitleSpaces
   },
   {
     id: 'book_stuck_enriching',

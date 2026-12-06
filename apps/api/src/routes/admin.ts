@@ -68,7 +68,7 @@ import {
   testStorageSource
 } from '../services/storage-service';
 import { toBookDetail } from '../services/book-service';
-import { enqueueIndex, enqueueOrganize, enqueueParse, enqueueScan } from '../services/jobs';
+import { enqueueIndex, enqueueOrganize, enqueueOrganizeBook, enqueueParse, enqueueScan, enqueueStorageCleanup } from '../services/jobs';
 import { buildStorageOverview } from '../services/storage-organize-service';
 import { testAiConnection } from '../providers/ai';
 import { exportBackup, restoreBackup } from '../services/backup-service';
@@ -76,8 +76,11 @@ import { autoEnrichStatus, runAutoEnrich } from '../services/auto-enrich-service
 import { scanDataIssues } from '../services/data-issue-service';
 import {
   createAuditRun,
+  enqueueAuditGroupMerge,
   ignoreAuditFinding,
+  isAuditGroup,
   listAuditFindings,
+  listAuditGroups,
   listAuditRuns,
   mergeAuditFinding
 } from '../services/ai-audit-service';
@@ -213,6 +216,17 @@ adminRoutes.post('/books/:id/re-parse', async c => {
   const id = c.req.param('id');
   if (!id) throw new AppError('BAD_REQUEST');
   await reparseBook(c.env, id);
+  return ok(c, { queued: true });
+});
+
+adminRoutes.post('/books/:id/organize', async c => {
+  const id = c.req.param('id');
+  if (!id) throw new AppError('BAD_REQUEST');
+  const book = await getBookRow(c.env.DB, id);
+  if (!book) throw new AppError('NOT_FOUND');
+  if (!book.category_id) throw new AppError('BAD_REQUEST', '请先为书籍设置分类，再整理存储目录');
+  await enqueueOrganizeBook(c.env, id);
+  await logAudit(c.env.DB, { actorId: actor(c), action: 'book.organize', targetType: 'book', targetId: id });
   return ok(c, { queued: true });
 });
 
@@ -367,6 +381,12 @@ adminRoutes.get('/storage/overview', async c => ok(c, await buildStorageOverview
 adminRoutes.post('/storage/organize', async c => {
   await enqueueOrganize(c.env, { rebuild: true, afterId: '' });
   await logAudit(c.env.DB, { actorId: actor(c), action: 'storage.organize', targetType: 'storage' });
+  return ok(c, { queued: true });
+});
+
+adminRoutes.post('/storage/cleanup-archived', async c => {
+  await enqueueStorageCleanup(c.env);
+  await logAudit(c.env.DB, { actorId: actor(c), action: 'storage.cleanup_archived', targetType: 'storage' });
   return ok(c, { queued: true });
 });
 
@@ -623,6 +643,21 @@ adminRoutes.post('/ai-audit/findings/:id/ignore', async c => {
   if (!id) throw new AppError('BAD_REQUEST');
   await ignoreAuditFinding(c.env, id);
   return ok(c, { ignored: true });
+});
+
+adminRoutes.get('/ai-audit/groups', async c => ok(c, await listAuditGroups(c.env)));
+
+adminRoutes.post('/ai-audit/groups/:group/merge', async c => {
+  const group = c.req.param('group');
+  if (!group || !isAuditGroup(group)) throw new AppError('BAD_REQUEST', '未知的整理分组');
+  await enqueueAuditGroupMerge(c.env, group);
+  await logAudit(c.env.DB, {
+    actorId: actor(c),
+    action: 'ai_audit.group_merge',
+    targetType: 'ai_audit',
+    targetId: group
+  });
+  return ok(c, { queued: true });
 });
 
 adminRoutes.get('/health', async c => {
