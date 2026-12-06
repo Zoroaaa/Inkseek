@@ -383,9 +383,12 @@ export async function searchBaike(env: Env, query: MetadataQuery): Promise<Metad
   const abstract = abstractText(page);
   const authorScore = query.author && author ? authorSimilarity(query.author, author) : 0;
   const protagonist = (query.protagonist || '').trim();
-  // 主角名旁证：书名必须完全一致，且词条或摘要提到主角
+  const roles = cardValue(page, ['主要角色', '主要人物', '主角']);
+  // 主角名旁证：书名必须完全一致，且词条、摘要或「主要角色」字段提到主角
   const protagonistMatch =
-    Boolean(protagonist) && titleScore >= 1 && (page.lemmaDesc.includes(protagonist) || abstract.includes(protagonist));
+    Boolean(protagonist) &&
+    titleScore >= 1 &&
+    (page.lemmaDesc.includes(protagonist) || abstract.includes(protagonist) || roles.includes(protagonist));
   if (query.author) {
     if (author) {
       // 百科给出作者时必须一致；仅书名相同不能证明是同一本书

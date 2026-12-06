@@ -1,5 +1,7 @@
+import { useState } from 'react';
 import { BookOpen, LifeBuoy, ListOrdered, Sparkles } from 'lucide-react';
 import { AdminPageHeader, AdminPanel } from '../../components/admin/AdminPage';
+import { cn } from '../../lib/cn';
 
 interface GlossaryGroup {
   title: string;
@@ -162,7 +164,7 @@ const GLOSSARY: GlossaryGroup[] = [
       },
       {
         term: '封面候选 / 兜底封面',
-        desc: '抓取到的封面会先进入候选列表，按来源置信度选择；没有任何封面时生成一张 SVG 兜底封面，保证前台不出现破图。'
+        desc: '可信源返回的封面会下载到公开桶并进入候选列表，按来源置信度选择。起点优先 600px，失败回退 180px；百度百科从移动版相册 coverPic 提取竖版图。所有来源都没有封面时，生成一张 SVG 兜底封面。'
       },
       {
         term: '存储整理',
@@ -171,6 +173,10 @@ const GLOSSARY: GlossaryGroup[] = [
       {
         term: '存储用量统计',
         desc: '后台「存储与 AI」显示的是 D1 中登记的书籍原文大小，不含章节分块（derived/）、封面、归档/合并书籍与历史残留。R2 控制台统计整个桶的实际占用，所以会明显更大；归档/合并书籍会在后台单独另计。章节分块相当于把正文再写一份到 R2，通常是差距的主要部分。'
+      },
+      {
+        term: '存储扫描 / 孤儿对象',
+        desc: '「存储与 AI → 扫描存储」会遍历私有桶与公开桶，统计真实对象数、体积和前缀分布；bookId 已不存在于 D1 的对象会标为孤儿对象，可在「清理建议」中删除。无法解析 bookId 的手工对象不会被清理。'
       },
       {
         term: '清理归档文件',
@@ -301,6 +307,13 @@ const LIFECYCLE: LifecycleStep[] = [
 ];
 
 export function HelpPage() {
+  const [tab, setTab] = useState<'flow' | 'glossary' | 'lifecycle'>('flow');
+  const tabs = [
+    { id: 'flow' as const, label: '识别流程速查', icon: Sparkles },
+    { id: 'glossary' as const, label: '名词与动作', icon: LifeBuoy },
+    { id: 'lifecycle' as const, label: '书籍全生命周期', icon: ListOrdered }
+  ];
+
   return (
     <div>
       <AdminPageHeader
@@ -308,19 +321,31 @@ export function HelpPage() {
         description="后台名词解释与一本书从文件导入到前台发布的全生命周期说明。"
       />
 
-      <div className="mb-4 flex flex-wrap gap-2">
-        <a href="#quick" className="btn-ghost btn-sm">
-          <Sparkles className="h-3.5 w-3.5" /> 识别流程速查
-        </a>
-        <a href="#glossary" className="btn-ghost btn-sm">
-          <LifeBuoy className="h-3.5 w-3.5" /> 名词与动作
-        </a>
-        <a href="#lifecycle" className="btn-ghost btn-sm">
-          <ListOrdered className="h-3.5 w-3.5" /> 书籍全生命周期
-        </a>
+      <div className="mb-5 flex flex-wrap gap-1.5 rounded-2xl border border-ink-900/10 bg-white/45 p-1.5">
+        {tabs.map(item => {
+          const Icon = item.icon;
+          return (
+            <button
+              key={item.id}
+              type="button"
+              role="tab"
+              aria-selected={tab === item.id}
+              onClick={() => setTab(item.id)}
+              className={cn(
+                'flex items-center gap-1.5 rounded-xl px-3.5 py-2 text-xs font-medium transition',
+                tab === item.id
+                  ? 'bg-ink-900 text-paper shadow-[0_8px_20px_-14px_rgba(11,20,38,0.9)]'
+                  : 'text-ink-500 hover:bg-white/70 hover:text-ink-900'
+              )}
+            >
+              <Icon className="h-3.5 w-3.5" />
+              {item.label}
+            </button>
+          );
+        })}
       </div>
 
-      <div id="quick" className="mb-6 scroll-mt-24">
+      {tab === 'flow' ? (
         <AdminPanel
           title="识别流程速查"
           description="按执行先后排列：哪一步用什么信息、是否调用 AI、触发条件是什么。"
@@ -348,9 +373,9 @@ export function HelpPage() {
             </table>
           </div>
         </AdminPanel>
-      </div>
+      ) : null}
 
-      <div id="glossary" className="mb-6 scroll-mt-24">
+      {tab === 'glossary' ? (
         <div className="grid gap-4 xl:grid-cols-2">
           {GLOSSARY.map(group => (
             <AdminPanel key={group.title} title={group.title}>
@@ -365,9 +390,9 @@ export function HelpPage() {
             </AdminPanel>
           ))}
         </div>
-      </div>
+      ) : null}
 
-      <div id="lifecycle" className="scroll-mt-24">
+      {tab === 'lifecycle' ? (
         <AdminPanel
           title="一本书导入后会发生什么"
           description="以 TXT / EPUB 上传为例；不同格式与设置会跳过或调整部分步骤。"
@@ -405,7 +430,7 @@ export function HelpPage() {
             ))}
           </div>
         </AdminPanel>
-      </div>
+      ) : null}
 
       <div className="mt-4 rounded-2xl border border-vermilion/20 bg-vermilion/[0.04] px-4 py-3 text-[11px] leading-relaxed text-ink-500">
         <b className="text-ink-900">记住两条原则：</b>

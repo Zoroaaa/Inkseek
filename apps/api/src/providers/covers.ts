@@ -120,23 +120,18 @@ export async function uploadCoverBytes(
   return key;
 }
 
-export async function downloadCoverToR2(
+async function fetchCoverBytes(
   env: Env,
-  bookId: string,
-  rawUrl: string,
+  url: string,
   source: string
-): Promise<string | null> {
-  let url = rawUrl.trim();
-  if (!url) return null;
-  if (url.startsWith('//')) url = `https:${url}`;
-  if (url.startsWith('http://')) url = url.replace(/^http:/, 'https:');
+): Promise<{ bytes: Uint8Array; mime: string } | null> {
+  const referer =
+    source === 'qidian'
+      ? 'https://book.qidian.com/'
+      : source === 'baike'
+        ? 'https://baike.baidu.com/'
+        : undefined;
   try {
-    const referer =
-      source === 'qidian'
-        ? 'https://book.qidian.com/'
-        : source === 'baike'
-          ? 'https://baike.baidu.com/'
-          : undefined;
     const response = await withThrottle(env, url, COVER_THROTTLE, () =>
       fetch(url, {
         headers: {
@@ -154,11 +149,31 @@ export async function downloadCoverToR2(
     if (!ALLOWED_COVER_MIME.has(mime)) return null;
     const length = Number(response.headers.get('content-length') || '0');
     if (length > 6 * 1024 * 1024) return null;
-    const bytes = new Uint8Array(await response.arrayBuffer());
-    return uploadCoverBytes(env, bookId, bytes, mime, source);
+    return { bytes: new Uint8Array(await response.arrayBuffer()), mime };
   } catch {
     return null;
   }
+}
+
+export async function downloadCoverToR2(
+  env: Env,
+  bookId: string,
+  rawUrl: string,
+  source: string
+): Promise<string | null> {
+  let url = rawUrl.trim();
+  if (!url) return null;
+  if (url.startsWith('//')) url = `https:${url}`;
+  if (url.startsWith('http://')) url = url.replace(/^http:/, 'https:');
+  // 起点 600px 封面偶尔不可用，回退到原始 180px，避免整张封面丢失
+  const variants = [url];
+  if (/\/600$/.test(url)) variants.push(url.replace(/\/600$/, '/180'));
+
+  for (const candidate of variants) {
+    const fetched = await fetchCoverBytes(env, candidate, source);
+    if (fetched) return uploadCoverBytes(env, bookId, fetched.bytes, fetched.mime, source);
+  }
+  return null;
 }
 
 export async function uploadGeneratedCover(

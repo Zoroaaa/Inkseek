@@ -1,4 +1,5 @@
 import { useState } from 'react';
+import { Link } from 'react-router-dom';
 import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query';
 import { RefreshCw } from 'lucide-react';
 import { api, postJson } from '../../lib/api';
@@ -16,6 +17,8 @@ interface Job {
   attempts: number;
   maxAttempts: number;
   lastError: string | null;
+  bookId: string | null;
+  bookTitle: string | null;
   createdAt: number;
   startedAt: number | null;
   finishedAt: number | null;
@@ -39,7 +42,9 @@ const JOB_TYPE_LABELS: Record<string, string> = {
   cleanup: '日常清理',
   ai_audit: 'AI 整理',
   ai_audit_merge: 'AI 整理合并',
-  storage_cleanup: '归档清理'
+  storage_cleanup: '归档清理',
+  storage_inventory: '存储扫描',
+  storage_orphan_cleanup: '孤儿清理'
 };
 
 const JOB_STATUS_LABELS: Record<string, string> = {
@@ -142,6 +147,7 @@ export function JobsPage() {
                 <thead>
                   <tr>
                     <th>类型</th>
+                    <th>书籍</th>
                     <th>状态</th>
                     <th>尝试</th>
                     <th>错误</th>
@@ -154,6 +160,19 @@ export function JobsPage() {
                   {jobs.data.items.map(job => (
                     <tr key={job.id}>
                       <td className="font-medium text-ink-900">{JOB_TYPE_LABELS[job.type] || job.type}</td>
+                      <td className="max-w-56">
+                        {job.bookId ? (
+                          <Link
+                            to={`/admin/books/${job.bookId}`}
+                            className="line-clamp-1 text-ink-700 hover:text-vermilion hover:underline"
+                            title={job.bookTitle || job.bookId}
+                          >
+                            {job.bookTitle || '查看书籍'}
+                          </Link>
+                        ) : (
+                          <span className="text-ink-300">—</span>
+                        )}
+                      </td>
                       <td>
                         <span
                           className={cn(

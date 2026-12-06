@@ -226,8 +226,9 @@ function parseChannels(html: string): string[] {
 }
 
 function upgradeCover(url: string): string {
-  // 起点封面默认是 180px，换成 600px 更清晰
-  return url.replace(/(bookcover\.yuewen\.com\/qdbimg\/\d+\/\d+)\/\d+$/i, '$1/600');
+  const clean = url.split('?')[0] || url;
+  // 起点封面默认是 180px，换成 600px 更清晰；不是标准封面地址时保持原样
+  return clean.replace(/(bookcover\.yuewen\.com\/qdbimg\/\d+\/\d+)\/\d+$/i, '$1/600');
 }
 
 export async function searchQidian(env: Env, query: MetadataQuery): Promise<MetadataResult | null> {
@@ -275,7 +276,10 @@ export async function searchQidian(env: Env, query: MetadataQuery): Promise<Meta
     [...new Set(channels)].slice(0, 2).join(' / ') || metaContent(html, 'og:novel:category');
   const cover =
     metaContent(html, 'og:image') ||
-    firstMatch(html, /<img[^>]+src="(https?:\/\/[^"]*doubaocdn\.com\/s\/[^"]+)"/i) ||
+    firstMatch(html, /"(?:image|cover)"\s*:\s*"(https?:\\?\/\\?\/[^"]*bookcover[^"]+)"/i)?.replace(/\\\//g, '/') ||
+    firstMatch(html, /(https?:\/\/bookcover\.yuewen\.com\/qdbimg\/\d+\/\d+\/\d+)/i) ||
+    firstMatch(html, /<img[^>]+(?:data-src|src)="([^"]*bookcover[^"]*)"/i) ||
+    firstMatch(html, /(https?:\/\/[^"']*doubaocdn\.com\/s\/[^"']+)/i) ||
     firstMatch(html, /<div[^>]+class="[^"]*(?:book-img|book-cover)[^"]*"[\s\S]{0,300}?<img[^>]+src="([^"]+)"/i);
   const description =
     trimDescription(metaContent(html, 'og:description') || metaContent(html, 'description') || '') ||

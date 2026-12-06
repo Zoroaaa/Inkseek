@@ -67,6 +67,7 @@ export function AiAuditPage() {
   const queryClient = useQueryClient();
   const [page, setPage] = useState(1);
   const [status, setStatus] = useState('open');
+  const [group, setGroup] = useState('');
   const [confirmGroup, setConfirmGroup] = useState<AuditGroup | null>(null);
 
   const runs = useQuery({
@@ -82,10 +83,12 @@ export function AiAuditPage() {
   });
 
   const findings = useQuery({
-    queryKey: ['admin', 'ai-audit', 'findings', page, status],
+    queryKey: ['admin', 'ai-audit', 'findings', page, status, group],
     queryFn: () =>
       api<FindingResponse>(
-        `/api/admin/ai-audit/findings?page=${page}&pageSize=${PAGE_SIZE}${status ? `&status=${status}` : ''}`
+        `/api/admin/ai-audit/findings?page=${page}&pageSize=${PAGE_SIZE}${status ? `&status=${status}` : ''}${
+          group ? `&group=${encodeURIComponent(group)}` : ''
+        }`
       )
   });
 
@@ -227,19 +230,36 @@ export function AiAuditPage() {
       <AdminPanel
         title="重复建议"
         actions={
-          <select
-            className="input input-sm w-32"
-            value={status}
-            onChange={event => {
-              setStatus(event.target.value);
-              setPage(1);
-            }}
-          >
-            <option value="open">待处理</option>
-            <option value="merged">已合并</option>
-            <option value="ignored">已忽略</option>
-            <option value="">全部</option>
-          </select>
+          <div className="flex flex-wrap items-center gap-2">
+            <select
+              className="input input-sm w-36"
+              value={group}
+              onChange={event => {
+                setGroup(event.target.value);
+                setPage(1);
+              }}
+            >
+              <option value="">全部类型</option>
+              {(groups.data || []).map(item => (
+                <option key={item.id} value={item.id}>
+                  {item.label}（{item.count}）
+                </option>
+              ))}
+            </select>
+            <select
+              className="input input-sm w-32"
+              value={status}
+              onChange={event => {
+                setStatus(event.target.value);
+                setPage(1);
+              }}
+            >
+              <option value="open">待处理</option>
+              <option value="merged">已合并</option>
+              <option value="ignored">已忽略</option>
+              <option value="">全部</option>
+            </select>
+          </div>
         }
       >
         {findings.isLoading ? <LoadingBlock /> : null}

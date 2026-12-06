@@ -1,6 +1,21 @@
 import { useState } from 'react';
+import { Link } from 'react-router-dom';
 import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query';
-import { FolderSearch, FolderTree, HardDrive, Pencil, Plus, RefreshCw, Trash2, Wand2, Zap } from 'lucide-react';
+import {
+  AlertTriangle,
+  BarChart3,
+  FolderSearch,
+  FolderTree,
+  HardDrive,
+  Pencil,
+  Plus,
+  RefreshCw,
+  ScanLine,
+  Sparkles,
+  Trash2,
+  Wand2,
+  Zap
+} from 'lucide-react';
 import { formatFileSize, formatNumber } from '@inkseek/shared';
 import { api, patchJson, postJson, deleteRequest } from '../../lib/api';
 import { AdminPageHeader, AdminPanel } from '../../components/admin/AdminPage';
@@ -9,6 +24,7 @@ import { Field, Input } from '../../components/ui/Input';
 import { Modal } from '../../components/ui/Modal';
 import { ErrorState, LoadingBlock } from '../../components/ui/State';
 import { toast } from '../../stores/toast';
+import { cn } from '../../lib/cn';
 
 interface SourceRow {
   id: string;
@@ -48,6 +64,35 @@ interface StorageOverview {
   archived: { books: number; bytes: number };
 }
 
+interface StorageDistributionItem {
+  id: string;
+  label: string;
+  count: number;
+  bytes: number;
+}
+
+interface StorageInventoryItem {
+  bucket: 'private' | 'public';
+  bucketName: string;
+  scannedAt: number;
+  objectCount: number;
+  totalBytes: number;
+  distribution: StorageDistributionItem[];
+  orphanCount: number;
+  orphanBytes: number;
+  orphanSamples: string[];
+}
+
+type TabId = 'overview' | 'distribution' | 'cleanup' | 'sources' | 'ai';
+
+const TABS: Array<{ id: TabId; label: string; icon: typeof HardDrive }> = [
+  { id: 'overview', label: '存储概览', icon: BarChart3 },
+  { id: 'distribution', label: '文件分布', icon: FolderTree },
+  { id: 'cleanup', label: '清理建议', icon: Trash2 },
+  { id: 'sources', label: '外部存储源', icon: FolderSearch },
+  { id: 'ai', label: 'AI 与抓取', icon: Sparkles }
+];
+
 const EMPTY_FORM = {
   name: '',
   endpoint: '',
@@ -60,10 +105,57 @@ const EMPTY_FORM = {
   enabled: true
 };
 
+function MetricCard({
+  label,
+  value,
+  hint,
+  tone = 'neutral'
+}: {
+  label: string;
+  value: string;
+  hint: string;
+  tone?: 'neutral' | 'warn';
+}) {
+  return (
+    <div className="rounded-xl border border-ink-900/10 bg-white/45 p-4">
+      <p className="text-[11px] font-medium text-ink-300">{label}</p>
+      <p className={cn('display mt-2 text-xl font-bold', tone === 'warn' ? 'text-amber-700' : 'text-ink-900')}>{value}</p>
+      <p className="mt-1 text-[10px] leading-relaxed text-ink-300">{hint}</p>
+    </div>
+  );
+}
+
+function DistributionTable({ title, items }: { title: string; items: StorageDistributionItem[] }) {
+  const total = Math.max(1, items.reduce((sum, item) => sum + item.bytes, 0));
+  return (
+    <div>
+      <h3 className="mb-3 text-sm font-semibold text-ink-900">{title}</h3>
+      <div className="space-y-3">
+        {items.map(item => (
+          <div key={item.id} className="flex items-center gap-3">
+            <span className="w-20 shrink-0 text-xs text-ink-700">{item.label}</span>
+            <div className="h-1.5 min-w-0 flex-1 overflow-hidden rounded-full bg-ink-900/10">
+              <div
+                className="h-full rounded-full bg-jade"
+                style={{ width: `${Math.max(1, Math.round((item.bytes / total) * 100))}%` }}
+              />
+            </div>
+            <span className="w-20 shrink-0 text-right text-[11px] text-ink-300">{formatNumber(item.count)} 个</span>
+            <span className="w-20 shrink-0 text-right text-[11px] text-ink-500">{formatFileSize(item.bytes)}</span>
+          </div>
+        ))}
+        {!items.length ? <p className="text-xs text-ink-300">暂无对象。</p> : null}
+      </div>
+    </div>
+  );
+}
+
 export function SourcesPage() {
   const queryClient = useQueryClient();
+  const [tab, setTab] = useState<TabId>('overview');
   const [modal, setModal] = useState<{ open: boolean; editing?: SourceRow }>({ open: false });
   const [cleanupOpen, setCleanupOpen] = useState(false);
+  const [orphanOpen, setOrphanOpen] = useState(false);
   const [form, setForm] = useState({ ...EMPTY_FORM });
 
   const sources = useQuery({
@@ -76,6 +168,19 @@ export function SourcesPage() {
     queryFn: () => api<StorageOverview>('/api/admin/storage/overview')
   });
 
+  const inventory = useQuery({
+    queryKey: ['admin', 'storage', 'inventory'],
+    queryFn: () => api<StorageInventoryItem[]>('/api/admin/storage/inventory'),
+    refetchInterval: 15_000
+  });
+
+  const privateInventory = inventory.data?.find(item => item.bucket === 'private');
+  const publicInventory = inventory.data?.find(item => item.bucket === 'public');
+  const privateGroup = (id: string) => privateInventory?.distribution.find(item => item.id === id);
+  const publicGroup = (id: string) => publicInventory?.distribution.find(item => item.id === id);
+  const orphanCount = (privateInventory?.orphanCount || 0) + (publicInventory?.orphanCount || 0);
+  const orphanBytes = (privateInventory?.orphanBytes || 0) + (publicInventory?.orphanBytes || 0);
+
   const organize = useMutation({
     mutationFn: () => postJson('/api/admin/storage/organize'),
     onSuccess: async () => {
@@ -85,11 +190,30 @@ export function SourcesPage() {
     onError: error => toast.error(error instanceof Error ? error.message : '整理任务创建失败')
   });
 
-  const cleanup = useMutation({
+  const scanInventory = useMutation({
+    mutationFn: () => postJson('/api/admin/storage/scan'),
+    onSuccess: async () => {
+      toast.success('存储扫描任务已入队，完成后刷新查看');
+      await queryClient.invalidateQueries({ queryKey: ['admin'] });
+    },
+    onError: error => toast.error(error instanceof Error ? error.message : '扫描任务创建失败')
+  });
+
+  const cleanupArchived = useMutation({
     mutationFn: () => postJson('/api/admin/storage/cleanup-archived'),
     onSuccess: async () => {
       toast.success('归档文件清理任务已入队，可在任务中心查看进度');
       setCleanupOpen(false);
+      await queryClient.invalidateQueries({ queryKey: ['admin'] });
+    },
+    onError: error => toast.error(error instanceof Error ? error.message : '清理任务创建失败')
+  });
+
+  const cleanupOrphans = useMutation({
+    mutationFn: () => postJson('/api/admin/storage/cleanup-orphans'),
+    onSuccess: async () => {
+      toast.success('孤儿对象清理任务已入队，完成后重新扫描查看结果');
+      setOrphanOpen(false);
       await queryClient.invalidateQueries({ queryKey: ['admin'] });
     },
     onError: error => toast.error(error instanceof Error ? error.message : '清理任务创建失败')
@@ -138,7 +262,7 @@ export function SourcesPage() {
     onError: error => toast.error(error instanceof Error ? error.message : '测试失败')
   });
 
-  const scan = useMutation({
+  const scanSource = useMutation({
     mutationFn: (id: string) => postJson(`/api/admin/sources/${id}/scan`),
     onSuccess: async () => {
       toast.success('扫描任务已入队');
@@ -174,213 +298,371 @@ export function SourcesPage() {
     setModal({ open: true, editing: source });
   }
 
+  const privateBytes = privateInventory?.totalBytes || 0;
+  const publicBytes = publicInventory?.totalBytes || 0;
+  const activeOriginalBytes = storage.data?.builtin.find(item => item.binding === 'MEDIA_PRIVATE')?.bytes || 0;
+  const activeBooks = storage.data?.builtin.find(item => item.binding === 'MEDIA_PRIVATE')?.books || 0;
+  const archivedBytes = storage.data?.archived.bytes || 0;
+  const archivedBooks = storage.data?.archived.books || 0;
+  const derivedBytes = privateGroup('derived')?.bytes || 0;
+  const derivedCount = privateGroup('derived')?.count || 0;
+  const coverBytes = publicGroup('covers')?.bytes || 0;
+  const coverCount = publicGroup('covers')?.count || 0;
+
   return (
     <div>
       <AdminPageHeader
-        title="存储与来源"
-        description="内置 R2 桶、按分类的存储目录，以及 S3 兼容外部书库。"
-        actions={<Button size="sm" onClick={openCreate}><Plus className="h-3.5 w-3.5" /> 添加外部存储源</Button>}
+        title="存储与 AI"
+        description="按功能查看 R2 实际占用、文件分布、清理建议与外部存储源。"
+        actions={
+          <>
+            <Button size="sm" variant="ghost" loading={scanInventory.isPending} onClick={() => scanInventory.mutate()}>
+              <ScanLine className="h-3.5 w-3.5" /> 扫描存储
+            </Button>
+            {tab === 'sources' ? (
+              <Button size="sm" onClick={openCreate}>
+                <Plus className="h-3.5 w-3.5" /> 添加外部存储源
+              </Button>
+            ) : null}
+          </>
+        }
       />
 
-      <AdminPanel
-        title="内置 R2 存储"
-        description="由 Worker 直接绑定，无需填写密钥"
-        className="mb-4"
-      >
-        <div className="grid gap-3 md:grid-cols-2">
-          {storage.data?.builtin.map(bucket => (
-            <div key={bucket.binding} className="rounded-xl border border-ink-900/10 bg-white/45 p-4">
-              <div className="flex items-start justify-between gap-3">
-                <div className="flex items-center gap-2">
-                  <span className="grid h-9 w-9 place-items-center rounded-xl bg-ink-900 text-paper">
-                    <HardDrive className="h-4 w-4" />
-                  </span>
-                  <div>
-                    <p className="font-mono text-sm font-semibold text-ink-900">{bucket.bucketName}</p>
-                    <p className="text-[10px] text-ink-300">{bucket.binding} · {bucket.role}</p>
-                  </div>
-                </div>
-                <span className="badge badge-jade">已绑定</span>
-              </div>
-              <div className="mt-4 flex items-end justify-between gap-3">
-                <div>
-                  <p className="display text-xl font-bold text-ink-900">
-                    {bucket.binding === 'MEDIA_PRIVATE'
-                      ? `${formatNumber(bucket.books)} 本`
-                      : `${formatNumber(bucket.books)} 张封面`}
-                  </p>
-                  <p className="mt-1 text-[10px] text-ink-300">{bucket.detail}</p>
-                </div>
-                <p className="text-xs font-medium text-ink-500">
-                  {bucket.binding === 'MEDIA_PRIVATE' ? formatFileSize(bucket.bytes) : '封面按 bookId 关联'}
-                </p>
-              </div>
-            </div>
-          ))}
-        </div>
-        <p className="mt-3 rounded-xl border border-ink-900/10 bg-white/40 px-4 py-3 text-[11px] leading-relaxed text-ink-300">
-          这里统计的是 D1 中登记的书籍原文大小，不含章节分块（derived/）、封面、归档/合并书籍
-          {storage.data?.archived.books ? `（另计 ${storage.data.archived.books} 本 · ${formatFileSize(storage.data.archived.bytes)}）` : ''}
-          与历史残留。Cloudflare R2 控制台统计的是整个桶的实际占用，包含以上全部内容，所以通常会比这里大。
-        </p>
-        {storage.isLoading ? <p className="mt-3 text-[11px] text-ink-300">正在统计存储…</p> : null}
-      </AdminPanel>
-
-      <AdminPanel
-        title="按分类的存储目录"
-        description="上传先进入 inbox/，AI 分类完成后自动移动到 library/{分类}/{bookId}/"
-        className="mb-4"
-        actions={
-          <Button
-            size="sm"
-            variant="ghost"
-            loading={organize.isPending}
-            disabled={!storage.data?.organizeEnabled}
-            onClick={() => organize.mutate()}
-          >
-            <Wand2 className="h-3.5 w-3.5" /> 整理已有书籍
-          </Button>
-        }
-      >
-        <div className="mb-4 flex flex-wrap items-center gap-2 text-[11px]">
-          <span className={storage.data?.organizeEnabled ? 'badge badge-jade' : 'badge'}>
-            {storage.data?.organizeEnabled ? '自动整理已开启' : '自动整理已关闭'}
-          </span>
-          {!storage.data?.organizeEnabled ? <span className="text-ink-300">可在「设置」中开启</span> : null}
-          {storage.data?.uncategorized.books ? (
-            <span className="badge border-amber-500/20 bg-amber-500/10 text-amber-700">
-              未分类 {storage.data.uncategorized.books} 本
-            </span>
-          ) : null}
-        </div>
-
-        <div className="grid gap-2 sm:grid-cols-2 lg:grid-cols-3">
-          {storage.data?.categories.map(category => (
-            <div key={category.id} className="rounded-xl border border-ink-900/[0.08] bg-white/40 p-3">
-              <div className="flex items-center justify-between gap-2">
-                <span className="flex items-center gap-1.5 text-sm font-medium text-ink-900">
-                  <FolderTree className="h-3.5 w-3.5 text-ink-300" />
-                  {category.name}
-                </span>
-                <span className="text-[10px] text-ink-300">{formatNumber(category.books)} 本</span>
-              </div>
-              <p className="mt-1 truncate font-mono text-[10px] text-ink-300">library/{category.slug}/</p>
-              <div className="mt-2 flex items-center justify-between text-[10px] text-ink-300">
-                <span>{formatFileSize(category.bytes)}</span>
-                {category.pendingBooks ? (
-                  <span className="text-amber-700">待整理 {category.pendingBooks}</span>
-                ) : (
-                  <span className="text-jade">已整理</span>
-                )}
-              </div>
-            </div>
-          ))}
-        </div>
-        {storage.data && !storage.data.categories.length ? (
-          <p className="rounded-xl border border-dashed border-ink-900/15 px-4 py-8 text-center text-xs text-ink-300">
-            还没有已分类的书籍。上传后 AI 会自动分类并移动到对应目录。
-          </p>
-        ) : null}
-      </AdminPanel>
-
-      <AdminPanel
-        className="mt-4"
-        title="存储清理"
-        description="合并只会归档源书，不会自动删除它的原始文件、章节分块与封面，这是 R2 实际占用高于后台原文统计的主要原因之一。"
-      >
-        <div className="flex flex-wrap items-center justify-between gap-3">
-          <div className="text-xs leading-relaxed text-ink-500">
-            当前有归档/合并书籍{' '}
-            <b className="text-ink-900">{storage.data?.archived.books || 0}</b> 本 · 原文约{' '}
-            <b className="text-ink-900">{formatFileSize(storage.data?.archived.bytes || 0)}</b>
-            {storage.data?.archived.books ? '，可清理它们在 R2 中的原文、分块与封面，D1 记录会保留。' : '，暂无可清理内容。'}
-          </div>
-          <Button
-            size="sm"
-            variant="ghost"
-            disabled={!storage.data?.archived.books}
-            onClick={() => setCleanupOpen(true)}
-          >
-            <Trash2 className="h-3.5 w-3.5" /> 清理归档文件
-          </Button>
-        </div>
-        <p className="mt-3 text-[11px] leading-relaxed text-ink-300">
-          清理后归档书将无法直接恢复原文或封面；当前在用书籍的章节分块（derived/）不会被清理，所以 R2 实际占用仍会大于这里的原文统计。
-        </p>
-      </AdminPanel>
-
-      <div className="mb-2 mt-6 flex items-center justify-between">
-        <h2 className="display text-lg font-bold text-ink-900">外部 S3 兼容存储</h2>
-        <span className="text-[11px] text-ink-300">R2 / 阿里云 OSS / 腾讯 COS / MinIO</span>
+      <div className="mb-5 flex flex-wrap gap-1.5 rounded-2xl border border-ink-900/10 bg-white/45 p-1.5">
+        {TABS.map(item => {
+          const Icon = item.icon;
+          return (
+            <button
+              key={item.id}
+              type="button"
+              role="tab"
+              aria-selected={tab === item.id}
+              onClick={() => setTab(item.id)}
+              className={cn(
+                'flex items-center gap-1.5 rounded-xl px-3.5 py-2 text-xs font-medium transition',
+                tab === item.id
+                  ? 'bg-ink-900 text-paper shadow-[0_8px_20px_-14px_rgba(11,20,38,0.9)]'
+                  : 'text-ink-500 hover:bg-white/70 hover:text-ink-900'
+              )}
+            >
+              <Icon className="h-3.5 w-3.5" />
+              {item.label}
+            </button>
+          );
+        })}
       </div>
 
-      {sources.isLoading ? <LoadingBlock /> : null}
-      {sources.error ? <ErrorState message="存储源加载失败" retry={() => sources.refetch()} /> : null}
-
-      <div className="grid gap-4 lg:grid-cols-2">
-        {sources.data?.map(source => (
-          <AdminPanel key={source.id}>
-            <div className="flex items-start justify-between gap-3">
-              <div className="min-w-0">
-                <div className="flex items-center gap-2">
-                  <h3 className="display text-lg font-bold text-ink-900">{source.name}</h3>
-                  <span className={source.enabled ? 'badge badge-jade' : 'badge'}>{source.enabled ? '启用' : '停用'}</span>
-                </div>
-                <p className="mt-1 break-all text-[11px] text-ink-300">
-                  {source.endpoint} / {source.bucket}
-                  {source.prefix ? ` / ${source.prefix}` : ''}
-                </p>
-                <p className="mt-1 text-[10px] text-ink-300">
-                  最近扫描：{source.lastScanAt ? new Date(source.lastScanAt).toLocaleString() : '从未'}
-                </p>
-                {source.lastError ? <p className="mt-1 line-clamp-2 text-[10px] text-red-600">{source.lastError}</p> : null}
-              </div>
-              <div className="flex shrink-0 gap-1">
-                <button type="button" className="btn-icon h-8 w-8" title="测试连接" onClick={() => test.mutate(source.id)}>
-                  <Zap className="h-3.5 w-3.5" />
-                </button>
-                <button type="button" className="btn-icon h-8 w-8" title="开始扫描" onClick={() => scan.mutate(source.id)}>
-                  <FolderSearch className="h-3.5 w-3.5" />
-                </button>
-                <button type="button" className="btn-icon h-8 w-8" title="编辑" onClick={() => openEdit(source)}>
-                  <Pencil className="h-3.5 w-3.5" />
-                </button>
-                <button
-                  type="button"
-                  className="btn-icon h-8 w-8 text-red-500"
-                  title="删除"
-                  onClick={() => {
-                    if (window.confirm(`删除存储源「${source.name}」？已导入的书籍不受影响。`)) remove.mutate(source.id);
-                  }}
-                >
-                  <Trash2 className="h-3.5 w-3.5" />
-                </button>
-              </div>
-            </div>
-            <div className="mt-3 flex flex-wrap gap-2">
-              <Button variant="ghost" size="sm" onClick={() => test.mutate(source.id)}>
-                <Zap className="h-3.5 w-3.5" /> 测试连接
-              </Button>
-              <Button variant="ghost" size="sm" onClick={() => scan.mutate(source.id)}>
-                <RefreshCw className="h-3.5 w-3.5" /> 扫描导入
-              </Button>
+      {tab === 'overview' ? (
+        <div className="space-y-4">
+          <AdminPanel
+            title="R2 实际占用"
+            description="来自最近一次存储扫描；点击右上角「扫描存储」可刷新。"
+            actions={
+              <span className="text-[11px] text-ink-300">
+                {privateInventory?.scannedAt
+                  ? `上次扫描：${new Date(privateInventory.scannedAt).toLocaleString()}`
+                  : '还没有扫描记录'}
+              </span>
+            }
+          >
+            {inventory.isLoading ? <LoadingBlock /> : null}
+            {inventory.error ? <ErrorState message="存储清单加载失败" retry={() => inventory.refetch()} /> : null}
+            <div className="grid gap-3 sm:grid-cols-2 xl:grid-cols-3">
+              <MetricCard
+                label="私有桶实际占用"
+                value={privateInventory ? formatFileSize(privateBytes) : '未扫描'}
+                hint={
+                  privateInventory
+                    ? `${formatNumber(privateInventory.objectCount)} 个对象 · 原文 + 章节分块 + 历史残留`
+                    : '点击右上角「扫描存储」获取真实占用'
+                }
+              />
+              <MetricCard
+                label="公开桶实际占用"
+                value={publicInventory ? formatFileSize(publicBytes) : '未扫描'}
+                hint={
+                  publicInventory
+                    ? `${formatNumber(publicInventory.objectCount)} 个对象 · 主要是封面`
+                    : '点击右上角「扫描存储」获取真实占用'
+                }
+              />
+              <MetricCard
+                label="D1 登记的在用原文"
+                value={formatFileSize(activeOriginalBytes)}
+                hint={`${formatNumber(activeBooks)} 本书 · 不含章节分块、封面与归档书籍`}
+              />
+              <MetricCard
+                label="章节分块（derived/）"
+                value={formatFileSize(derivedBytes)}
+                hint={`${formatNumber(derivedCount)} 个对象 · 正文在 R2 的第二份存储`}
+              />
+              <MetricCard
+                label="封面（covers/）"
+                value={formatFileSize(coverBytes)}
+                hint={`${formatNumber(coverCount)} 个对象 · 含候选封面与历史封面`}
+              />
+              <MetricCard
+                label="归档 / 合并书籍"
+                value={`${formatNumber(archivedBooks)} 本`}
+                hint={`原文约 ${formatFileSize(archivedBytes)} · 可在「清理建议」中释放`}
+                tone={archivedBooks ? 'warn' : 'neutral'}
+              />
+              <MetricCard
+                label="孤儿对象"
+                value={formatFileSize(orphanBytes)}
+                hint={`${formatNumber(orphanCount)} 个对象 · 书籍记录已不存在，可在「清理建议」中删除`}
+                tone={orphanCount ? 'warn' : 'neutral'}
+              />
             </div>
           </AdminPanel>
-        ))}
-      </div>
 
-      {sources.data && !sources.data.length ? (
-        <AdminPanel className="mt-4">
-          <p className="py-10 text-center text-sm text-ink-300">还没有配置存储源。点击右上角添加一个 S3 兼容存储。</p>
-        </AdminPanel>
+          <AdminPanel title="统计口径">
+            <p className="text-[11px] leading-relaxed text-ink-500">
+              后台的「D1 登记原文」只统计 D1 中在用书籍的 `file_size`。R2 私有桶还包括章节分块（derived/）、待整理/历史原文、归档/合并书籍与历史残留；
+              公开桶的封面完全不在 D1 原文统计里。因此 R2 控制台的实际占用通常会明显大于原文统计。
+              点击「扫描存储」会遍历两个 R2 桶并计算真实对象数与体积。
+            </p>
+          </AdminPanel>
+        </div>
       ) : null}
 
-      <AdminPanel className="mt-4" title="AI 与元数据来源" description="AI Key、模型与抓取源开关在「设置」页统一管理。">
-        <p className="text-xs leading-relaxed text-ink-500">
-          元数据抓取顺序固定为：百度百科 → 起点中文网（百科失败时才回退起点）。
-          全部失败时会用 AI 生成简介，并用生成的 SVG 封面兜底。
-        </p>
-      </AdminPanel>
+      {tab === 'distribution' ? (
+        <div className="grid gap-4 xl:grid-cols-2">
+          <AdminPanel title="私有桶文件分布" description="按 R2 key 的顶层前缀统计。">
+            {privateInventory ? (
+              <DistributionTable title={privateInventory.bucketName} items={privateInventory.distribution} />
+            ) : (
+              <p className="py-8 text-center text-xs text-ink-300">
+                还没有私有桶扫描数据，点击右上角「扫描存储」。
+              </p>
+            )}
+          </AdminPanel>
+
+          <AdminPanel title="公开桶文件分布" description="封面按实际对象统计，包含同一本书的候选封面。">
+            {publicInventory ? (
+              <DistributionTable title={publicInventory.bucketName} items={publicInventory.distribution} />
+            ) : (
+              <p className="py-8 text-center text-xs text-ink-300">
+                还没有公开桶扫描数据，点击右上角「扫描存储」。
+              </p>
+            )}
+          </AdminPanel>
+
+          <AdminPanel className="xl:col-span-2" title="按分类的书籍原文">
+            <div className="overflow-x-auto">
+              <table className="table-dense">
+                <thead>
+                  <tr>
+                    <th>分类</th>
+                    <th>书籍</th>
+                    <th>原文体积</th>
+                    <th>整理状态</th>
+                  </tr>
+                </thead>
+                <tbody>
+                  {storage.data?.categories.map(category => (
+                    <tr key={category.id}>
+                      <td>
+                        <span className="flex items-center gap-1.5 font-medium text-ink-900">
+                          <FolderTree className="h-3.5 w-3.5 text-ink-300" />
+                          {category.name}
+                        </span>
+                      </td>
+                      <td>{formatNumber(category.books)} 本</td>
+                      <td>{formatFileSize(category.bytes)}</td>
+                      <td>
+                        {category.pendingBooks ? (
+                          <span className="text-amber-700">待整理 {category.pendingBooks}</span>
+                        ) : (
+                          <span className="text-jade">已整理</span>
+                        )}
+                      </td>
+                    </tr>
+                  ))}
+                  {storage.data?.uncategorized.books ? (
+                    <tr>
+                      <td>未分类</td>
+                      <td>{formatNumber(storage.data.uncategorized.books)} 本</td>
+                      <td>{formatFileSize(storage.data.uncategorized.bytes)}</td>
+                      <td className="text-amber-700">待分类</td>
+                    </tr>
+                  ) : null}
+                </tbody>
+              </table>
+            </div>
+            {!storage.data?.categories.length ? <p className="py-8 text-center text-xs text-ink-300">还没有已分类的书籍。</p> : null}
+          </AdminPanel>
+        </div>
+      ) : null}
+
+      {tab === 'cleanup' ? (
+        <div className="space-y-4">
+          <AdminPanel title="清理建议" description="先扫描存储，再按建议逐项清理。清理任务都在后台队列执行。">
+            <div className="grid gap-3 lg:grid-cols-2">
+              <div className="rounded-xl border border-ink-900/10 bg-white/45 p-4">
+                <div className="flex items-start justify-between gap-3">
+                  <div>
+                    <h3 className="text-sm font-semibold text-ink-900">归档 / 合并书籍文件</h3>
+                    <p className="mt-1 text-[11px] leading-relaxed text-ink-300">
+                      合并只归档源书，不会删除原文、章节分块与封面。清理后 D1 记录保留，但无法直接恢复原文。
+                    </p>
+                  </div>
+                  <span className="badge badge-accent">{archivedBooks} 本</span>
+                </div>
+                <p className="mt-2 text-xs text-ink-500">原文约 {formatFileSize(archivedBytes)}，分块与封面另计。</p>
+                <Button
+                  className="mt-3"
+                  size="sm"
+                  variant="ghost"
+                  disabled={!archivedBooks}
+                  onClick={() => setCleanupOpen(true)}
+                >
+                  <Trash2 className="h-3.5 w-3.5" /> 清理归档文件
+                </Button>
+              </div>
+
+              <div className="rounded-xl border border-ink-900/10 bg-white/45 p-4">
+                <div className="flex items-start justify-between gap-3">
+                  <div>
+                    <h3 className="text-sm font-semibold text-ink-900">孤儿对象</h3>
+                    <p className="mt-1 text-[11px] leading-relaxed text-ink-300">
+                      书籍记录已不存在，但 R2 里还留着 `covers/`、`derived/`、`inbox/`、`library/` 等对象。只按 bookId 匹配删除，不碰无法解析的手工对象。
+                    </p>
+                  </div>
+                  <span className={orphanCount ? 'badge border-amber-500/20 bg-amber-500/10 text-amber-700' : 'badge'}>
+                    {orphanCount} 个
+                  </span>
+                </div>
+                <p className="mt-2 text-xs text-ink-500">约 {formatFileSize(orphanBytes)}。</p>
+                {orphanCount ? (
+                  <p className="mt-1 line-clamp-1 text-[10px] text-ink-300">示例：{privateInventory?.orphanSamples[0] || publicInventory?.orphanSamples[0]}</p>
+                ) : null}
+                <Button className="mt-3" size="sm" variant="ghost" disabled={!orphanCount} onClick={() => setOrphanOpen(true)}>
+                  <AlertTriangle className="h-3.5 w-3.5" /> 清理孤儿对象
+                </Button>
+              </div>
+
+              <div className="rounded-xl border border-ink-900/10 bg-white/45 p-4 lg:col-span-2">
+                <div className="flex flex-wrap items-center justify-between gap-3">
+                  <div>
+                    <h3 className="text-sm font-semibold text-ink-900">存储目录整理</h3>
+                    <p className="mt-1 text-[11px] leading-relaxed text-ink-300">
+                      把 `inbox/`、`originals/` 下的原文移动到 `library/分类/bookId/`，并按「书名 - 作者」重命名。不会删除任何书籍。
+                    </p>
+                  </div>
+                  <Button
+                    size="sm"
+                    variant="ghost"
+                    loading={organize.isPending}
+                    disabled={!storage.data?.organizeEnabled}
+                    onClick={() => organize.mutate()}
+                  >
+                    <Wand2 className="h-3.5 w-3.5" /> 整理已有书籍
+                  </Button>
+                </div>
+                {!storage.data?.organizeEnabled ? (
+                  <p className="mt-2 text-[11px] text-amber-700">自动整理已关闭，可在设置中开启。</p>
+                ) : null}
+              </div>
+            </div>
+          </AdminPanel>
+
+          <AdminPanel title="清理前提醒">
+            <p className="text-[11px] leading-relaxed text-ink-500">
+              清理操作不可撤销。建议先执行一次「扫描存储」确认清单；合并重复书后先跑「清理归档文件」，再跑「清理孤儿对象」。
+              当前在用书籍的章节分块不会被清理，这是正常的二次存储。
+            </p>
+          </AdminPanel>
+        </div>
+      ) : null}
+
+      {tab === 'sources' ? (
+        <div>
+          <div className="mb-2 flex items-center justify-between">
+            <h2 className="display text-lg font-bold text-ink-900">外部 S3 兼容存储</h2>
+            <span className="text-[11px] text-ink-300">R2 / 阿里云 OSS / 腾讯 COS / MinIO</span>
+          </div>
+
+          {sources.isLoading ? <LoadingBlock /> : null}
+          {sources.error ? <ErrorState message="存储源加载失败" retry={() => sources.refetch()} /> : null}
+
+          <div className="grid gap-4 lg:grid-cols-2">
+            {sources.data?.map(source => (
+              <AdminPanel key={source.id}>
+                <div className="flex items-start justify-between gap-3">
+                  <div className="min-w-0">
+                    <div className="flex items-center gap-2">
+                      <h3 className="display text-lg font-bold text-ink-900">{source.name}</h3>
+                      <span className={source.enabled ? 'badge badge-jade' : 'badge'}>{source.enabled ? '启用' : '停用'}</span>
+                    </div>
+                    <p className="mt-1 break-all text-[11px] text-ink-300">
+                      {source.endpoint} / {source.bucket}
+                      {source.prefix ? ` / ${source.prefix}` : ''}
+                    </p>
+                    <p className="mt-1 text-[10px] text-ink-300">
+                      最近扫描：{source.lastScanAt ? new Date(source.lastScanAt).toLocaleString() : '从未'}
+                    </p>
+                    {source.lastError ? <p className="mt-1 line-clamp-2 text-[10px] text-red-600">{source.lastError}</p> : null}
+                  </div>
+                  <div className="flex shrink-0 gap-1">
+                    <button type="button" className="btn-icon h-8 w-8" title="测试连接" onClick={() => test.mutate(source.id)}>
+                      <Zap className="h-3.5 w-3.5" />
+                    </button>
+                    <button type="button" className="btn-icon h-8 w-8" title="开始扫描" onClick={() => scanSource.mutate(source.id)}>
+                      <FolderSearch className="h-3.5 w-3.5" />
+                    </button>
+                    <button type="button" className="btn-icon h-8 w-8" title="编辑" onClick={() => openEdit(source)}>
+                      <Pencil className="h-3.5 w-3.5" />
+                    </button>
+                    <button
+                      type="button"
+                      className="btn-icon h-8 w-8 text-red-500"
+                      title="删除"
+                      onClick={() => {
+                        if (window.confirm(`删除存储源「${source.name}」？已导入的书籍不受影响。`)) remove.mutate(source.id);
+                      }}
+                    >
+                      <Trash2 className="h-3.5 w-3.5" />
+                    </button>
+                  </div>
+                </div>
+                <div className="mt-3 flex flex-wrap gap-2">
+                  <Button variant="ghost" size="sm" onClick={() => test.mutate(source.id)}>
+                    <Zap className="h-3.5 w-3.5" /> 测试连接
+                  </Button>
+                  <Button variant="ghost" size="sm" onClick={() => scanSource.mutate(source.id)}>
+                    <RefreshCw className="h-3.5 w-3.5" /> 扫描导入
+                  </Button>
+                </div>
+              </AdminPanel>
+            ))}
+          </div>
+
+          {sources.data && !sources.data.length ? (
+            <AdminPanel className="mt-4">
+              <p className="py-10 text-center text-sm text-ink-300">还没有配置存储源。点击右上角添加一个 S3 兼容存储。</p>
+            </AdminPanel>
+          ) : null}
+        </div>
+      ) : null}
+
+      {tab === 'ai' ? (
+        <AdminPanel title="AI 与元数据来源" description="AI Key、模型与抓取源开关在「设置」页统一管理。">
+          <div className="space-y-3 text-xs leading-relaxed text-ink-500">
+            <p>元数据抓取顺序固定为：百度百科 → 起点中文网（百科成功则不再回退起点）。</p>
+            <p>百科会校验书名、小说类型、作者一致性或缺作者时的主角名旁证；无法确认时宁可不采纳。</p>
+            <p>可信源之后才会执行 AI 补全：只在简介缺失、标签不足或分类缺失时补齐；AI 标签只能从后台标签清单选择。</p>
+            <p>所有来源都没有封面时，生成 SVG 兜底封面。</p>
+            <p>
+              需要修改模型、提示词、抓取源或 Browser Rendering 时，前往{' '}
+              <Link to="/admin/settings" className="text-vermilion hover:underline">
+                设置 → AI 与抓取
+              </Link>
+              。
+            </p>
+          </div>
+        </AdminPanel>
+      ) : null}
 
       <Modal
         open={cleanupOpen}
@@ -390,7 +672,7 @@ export function SourcesPage() {
         footer={
           <>
             <Button variant="ghost" size="sm" onClick={() => setCleanupOpen(false)}>取消</Button>
-            <Button variant="danger" size="sm" loading={cleanup.isPending} onClick={() => cleanup.mutate()}>
+            <Button variant="danger" size="sm" loading={cleanupArchived.isPending} onClick={() => cleanupArchived.mutate()}>
               确认清理
             </Button>
           </>
@@ -398,11 +680,35 @@ export function SourcesPage() {
       >
         <div className="space-y-3 text-xs leading-relaxed text-ink-500">
           <p>
-            将删除 <b className="text-ink-900">{storage.data?.archived.books || 0}</b> 本归档/合并书籍的原始文件、章节分块与封面，
-            预计释放约 <b className="text-ink-900">{formatFileSize(storage.data?.archived.bytes || 0)}</b> 原文空间，分块与封面另计。
+            将删除 <b className="text-ink-900">{archivedBooks}</b> 本归档/合并书籍的原始文件、章节分块与封面，
+            原文约 <b className="text-ink-900">{formatFileSize(archivedBytes)}</b>。
           </p>
           <p>清理后这些书无法直接恢复原文或封面；如果以后需要，只能重新导入。</p>
           <p>任务在后台分批执行，可在任务中心查看进度；处理完仍有剩余会自动继续。</p>
+        </div>
+      </Modal>
+
+      <Modal
+        open={orphanOpen}
+        onOpenChange={setOrphanOpen}
+        title="清理孤儿 R2 对象"
+        description="只删除 bookId 已不存在于 D1 的对象，无法解析 bookId 的手工对象不会被删除。"
+        footer={
+          <>
+            <Button variant="ghost" size="sm" onClick={() => setOrphanOpen(false)}>取消</Button>
+            <Button variant="danger" size="sm" loading={cleanupOrphans.isPending} onClick={() => cleanupOrphans.mutate()}>
+              确认清理
+            </Button>
+          </>
+        }
+      >
+        <div className="space-y-3 text-xs leading-relaxed text-ink-500">
+          <p>
+            最近一次扫描发现 <b className="text-ink-900">{orphanCount}</b> 个孤儿对象，约{' '}
+            <b className="text-ink-900">{formatFileSize(orphanBytes)}</b>。
+          </p>
+          <p>清理会实际删除这些 R2 对象，不可撤销。建议先确认清单中的示例 key 符合预期。</p>
+          <p>清理完成后可重新扫描，确认孤儿数量归零。</p>
         </div>
       </Modal>
 

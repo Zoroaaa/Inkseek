@@ -70,6 +70,11 @@ import {
 import { toBookDetail } from '../services/book-service';
 import { enqueueIndex, enqueueOrganize, enqueueOrganizeBook, enqueueParse, enqueueScan, enqueueStorageCleanup } from '../services/jobs';
 import { buildStorageOverview } from '../services/storage-organize-service';
+import {
+  enqueueStorageInventory,
+  enqueueStorageOrphanCleanup,
+  listStorageInventory
+} from '../services/storage-inventory-service';
 import { testAiConnection } from '../providers/ai';
 import { exportBackup, restoreBackup } from '../services/backup-service';
 import { autoEnrichStatus, runAutoEnrich } from '../services/auto-enrich-service';
@@ -378,6 +383,20 @@ adminRoutes.delete('/imports/:id', async c => {
 
 adminRoutes.get('/storage/overview', async c => ok(c, await buildStorageOverview(c.env)));
 
+adminRoutes.get('/storage/inventory', async c => ok(c, await listStorageInventory(c.env)));
+
+adminRoutes.post('/storage/scan', async c => {
+  await enqueueStorageInventory(c.env);
+  await logAudit(c.env.DB, { actorId: actor(c), action: 'storage.scan', targetType: 'storage' });
+  return ok(c, { queued: true });
+});
+
+adminRoutes.post('/storage/cleanup-orphans', async c => {
+  await enqueueStorageOrphanCleanup(c.env);
+  await logAudit(c.env.DB, { actorId: actor(c), action: 'storage.cleanup_orphans', targetType: 'storage' });
+  return ok(c, { queued: true });
+});
+
 adminRoutes.post('/storage/organize', async c => {
   await enqueueOrganize(c.env, { rebuild: true, afterId: '' });
   await logAudit(c.env.DB, { actorId: actor(c), action: 'storage.organize', targetType: 'storage' });
@@ -626,7 +645,8 @@ adminRoutes.get('/ai-audit/findings', async c => {
   const page = parseIntParam(c.req.query('page'), 1, 1, 1_000_000);
   const pageSize = parseIntParam(c.req.query('pageSize'), 20, 1, 100);
   const status = c.req.query('status') || undefined;
-  return ok(c, await listAuditFindings(c.env, { page, pageSize, status }));
+  const group = c.req.query('group') || undefined;
+  return ok(c, await listAuditFindings(c.env, { page, pageSize, status, group }));
 });
 
 adminRoutes.post('/ai-audit/findings/:id/merge', async c => {
@@ -689,19 +709,54 @@ adminRoutes.get('/jobs', async c => {
     type: c.req.query('type') || undefined,
     staleBefore
   });
+
+  const bookIds = [
+    ...new Set(
+      rows
+        .map(job => {
+          try {
+            const payload = JSON.parse(job.payload) as { bookId?: unknown };
+            return typeof payload.bookId === 'string' ? payload.bookId : '';
+          } catch {
+            return '';
+          }
+        })
+        .filter(Boolean)
+    )
+  ];
+  const titles = new Map<string, string>();
+  if (bookIds.length) {
+    const placeholders = bookIds.map(() => '?').join(', ');
+    const books = await c.env.DB.prepare(`SELECT id, title FROM books WHERE id IN (${placeholders})`)
+      .bind(...bookIds)
+      .all<{ id: string; title: string }>();
+    for (const book of books.results) titles.set(book.id, book.title);
+  }
+
   return ok(c, {
-    items: rows.map(job => ({
-      id: job.id,
-      type: job.type,
-      status: job.status,
-      stale: job.status === 'running' && (job.updated_at ?? job.started_at ?? 0) < staleBefore,
-      attempts: job.attempts,
-      maxAttempts: job.max_attempts,
-      lastError: job.last_error,
-      createdAt: job.created_at,
-      startedAt: job.started_at,
-      finishedAt: job.finished_at
-    })),
+    items: rows.map(job => {
+      let bookId: string | null = null;
+      try {
+        const payload = JSON.parse(job.payload) as { bookId?: unknown };
+        bookId = typeof payload.bookId === 'string' ? payload.bookId : null;
+      } catch {
+        bookId = null;
+      }
+      return {
+        id: job.id,
+        type: job.type,
+        status: job.status,
+        stale: job.status === 'running' && (job.updated_at ?? job.started_at ?? 0) < staleBefore,
+        attempts: job.attempts,
+        maxAttempts: job.max_attempts,
+        lastError: job.last_error,
+        bookId,
+        bookTitle: bookId ? titles.get(bookId) || null : null,
+        createdAt: job.created_at,
+        startedAt: job.started_at,
+        finishedAt: job.finished_at
+      };
+    }),
     total,
     page,
     pageSize

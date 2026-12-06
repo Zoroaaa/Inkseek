@@ -10,6 +10,10 @@ import { processEnrichJob } from '../services/enrich-service';
 import { processIndexJob } from '../services/index-service';
 import { processS3ScanJob } from '../services/storage-service';
 import { processOrganizeJob, processStorageCleanupJob } from '../services/storage-organize-service';
+import {
+  processStorageInventoryJob,
+  processStorageOrphanCleanupJob
+} from '../services/storage-inventory-service';
 import { isAuditGroup, processAuditJob, processAuditGroupMerge } from '../services/ai-audit-service';
 
 const DAY = 24 * 60 * 60 * 1000;
@@ -166,6 +170,12 @@ async function execute(env: Env, message: JobMessage): Promise<void> {
       await processStorageCleanupJob(env, afterId);
       return;
     }
+    case 'storage_inventory':
+      await processStorageInventoryJob(env);
+      return;
+    case 'storage_orphan_cleanup':
+      await processStorageOrphanCleanupJob(env);
+      return;
     case 'cleanup':
       await runCleanup(env);
       return;
@@ -197,7 +207,9 @@ const PARALLEL: Partial<Record<JobType, number>> = {
   cleanup: 1,
   ai_audit: 1,
   ai_audit_merge: 1,
-  storage_cleanup: 1
+  storage_cleanup: 1,
+  storage_inventory: 1,
+  storage_orphan_cleanup: 1
 };
 
 async function processOne(env: Env, message: { body: JobMessage; ack: () => void; retry: (options?: { delaySeconds?: number }) => void }): Promise<void> {

@@ -248,6 +248,14 @@ export async function processEnrichJob(
       confidence: run.result?.confidence ?? null,
       status: run.error ? 'error' : 'ok',
       error: run.error
+        ? run.error === 'no_match'
+          ? '未找到匹配词条'
+          : run.error === 'author_mismatch'
+            ? '百科作者与书籍作者不一致'
+            : run.error === 'author_unverified'
+              ? '百科作者无法校验（缺作者或主角名未命中）'
+              : run.error
+        : undefined
     });
   }
 
@@ -326,6 +334,14 @@ export async function processEnrichJob(
     }))
   );
   for (const download of downloads) {
+    await recordEnrichment(env.DB, {
+      bookId: book.id,
+      stage: 'cover',
+      provider: download.result.provider,
+      result: { sourceUrl: download.result.coverUrl, coverKey: download.key },
+      status: download.key ? 'ok' : 'error',
+      error: download.key ? undefined : '封面下载失败或图片格式不支持'
+    });
     if (!download.key) continue;
     await createCoverCandidate(env.DB, {
       bookId: book.id,

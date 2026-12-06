@@ -353,10 +353,20 @@ export interface AuditFindingItem {
 
 export async function listAuditFindings(
   env: Env,
-  input: { page: number; pageSize: number; status?: string }
+  input: { page: number; pageSize: number; status?: string; group?: string }
 ): Promise<{ items: AuditFindingItem[]; total: number }> {
-  const where = input.status ? 'WHERE f.status = ?' : '';
-  const bindings: Array<string | number> = input.status ? [input.status] : [];
+  const clauses: string[] = [];
+  const bindings: Array<string | number> = [];
+  if (input.status) {
+    clauses.push('f.status = ?');
+    bindings.push(input.status);
+  }
+  if (input.group && isAuditGroup(input.group)) {
+    const filter = groupSql(input.group);
+    clauses.push(filter.where);
+    bindings.push(...filter.bindings);
+  }
+  const where = clauses.length ? `WHERE ${clauses.join(' AND ')}` : '';
   const count = await env.DB.prepare(`SELECT COUNT(*) AS count FROM ai_audit_findings f ${where}`)
     .bind(...bindings)
     .first<{ count: number }>();
@@ -488,17 +498,17 @@ export async function enqueueAuditGroupMerge(env: Env, group: AuditGroupId): Pro
 function groupSql(group: AuditGroupId): { where: string; bindings: string[] } {
   switch (group) {
     case 'same_title_author':
-      return { where: "source != 'ai' AND reason = ?", bindings: ['书名与作者相同'] };
+      return { where: "f.source != 'ai' AND f.reason = ?", bindings: ['书名与作者相同'] };
     case 'same_author_size':
-      return { where: "source != 'ai' AND reason = ?", bindings: ['同作者且文件体积完全一致'] };
+      return { where: "f.source != 'ai' AND f.reason = ?", bindings: ['同作者且文件体积完全一致'] };
     case 'same_author_similar':
-      return { where: "source != 'ai' AND reason = ?", bindings: ['同作者且体积接近、书名相似'] };
+      return { where: "f.source != 'ai' AND f.reason = ?", bindings: ['同作者且体积接近、书名相似'] };
     case 'ai_confirmed':
-      return { where: "source = 'ai'", bindings: [] };
+      return { where: "f.source = 'ai'", bindings: [] };
     case 'same_title':
     default:
       return {
-        where: "source != 'ai' AND (reason IS NULL OR reason NOT IN (?, ?, ?))",
+        where: "f.source != 'ai' AND (f.reason IS NULL OR f.reason NOT IN (?, ?, ?))",
         bindings: ['书名与作者相同', '同作者且文件体积完全一致', '同作者且体积接近、书名相似']
       };
   }
@@ -514,10 +524,10 @@ export async function processAuditGroupMerge(
 ): Promise<{ merged: number; skipped: number }> {
   const filter = groupSql(group);
   const rows = await env.DB.prepare(
-    `SELECT id, book_id, related_id, reason, source
-     FROM ai_audit_findings
-     WHERE status = 'open' AND ${filter.where}
-     ORDER BY score DESC, created_at ASC
+    `SELECT f.id, f.book_id, f.related_id, f.reason, f.source
+     FROM ai_audit_findings f
+     WHERE f.status = 'open' AND ${filter.where}
+     ORDER BY f.score DESC, f.created_at ASC
      LIMIT ?`
   )
     .bind(...filter.bindings, MERGE_BATCH_SIZE)

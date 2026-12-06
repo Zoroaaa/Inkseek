@@ -42,7 +42,9 @@ export type JobType =
   | 'cleanup'
   | 'ai_audit'
   | 'ai_audit_merge'
-  | 'storage_cleanup';
+  | 'storage_cleanup'
+  | 'storage_inventory'
+  | 'storage_orphan_cleanup';
 
 export interface JobMessage {
   jobId: string;
