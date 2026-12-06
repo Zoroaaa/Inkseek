@@ -15,7 +15,8 @@ import {
   Settings,
   Sparkles,
   Tags,
-  Upload
+  Upload,
+  Users
 } from 'lucide-react';
 import { useQueryClient } from '@tanstack/react-query';
 import { api } from '../../lib/api';
@@ -34,6 +35,7 @@ const LINKS = [
   { to: '/admin/jobs', label: '任务', icon: History },
   { to: '/admin/ai-audit', label: 'AI 整理', icon: Sparkles },
   { to: '/admin/settings', label: '设置', icon: Settings },
+  { to: '/admin/users', label: '用户', icon: Users },
   { to: '/admin/help', label: '帮助中心', icon: LifeBuoy },
   { to: '/admin/audit', label: '审计', icon: SearchCheck }
 ];

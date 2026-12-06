@@ -16,6 +16,9 @@ const AuthorPage = lazy(() => import('./pages/AuthorPage').then(module => ({ def
 const RankPage = lazy(() => import('./pages/RankPage').then(module => ({ default: module.RankPage })));
 const AboutPage = lazy(() => import('./pages/AboutPage').then(module => ({ default: module.AboutPage })));
 const NotFoundPage = lazy(() => import('./pages/NotFoundPage').then(module => ({ default: module.NotFoundPage })));
+const ShelfPage = lazy(() => import('./pages/ShelfPage').then(module => ({ default: module.ShelfPage })));
+const LoginPage = lazy(() => import('./pages/LoginPage').then(module => ({ default: module.LoginPage })));
+const AccountPage = lazy(() => import('./pages/AccountPage').then(module => ({ default: module.AccountPage })));
 
 const AdminLoginPage = lazy(() =>
   import('./pages/admin/AdminLoginPage').then(module => ({ default: module.AdminLoginPage }))
@@ -56,6 +59,7 @@ const AiAuditPage = lazy(() =>
   import('./pages/admin/AiAuditPage').then(module => ({ default: module.AiAuditPage }))
 );
 const HelpPage = lazy(() => import('./pages/admin/HelpPage').then(module => ({ default: module.HelpPage })));
+const AdminUsersPage = lazy(() => import('./pages/admin/UsersPage').then(module => ({ default: module.UsersPage })));
 
 function Page({ children }: { children: ReactNode }) {
   return (
@@ -96,6 +100,7 @@ function AdminGuard({ children }: { children: ReactNode }) {
   }
   if (auth.data?.setupRequired) return <Navigate to="/admin/setup" replace />;
   if (!auth.data?.authenticated) return <Navigate to="/admin/login" replace />;
+  if (auth.data.user?.role !== 'admin') return <Navigate to="/" replace />;
   return <>{children}</>;
 }
 
@@ -111,6 +116,9 @@ const router = createBrowserRouter([
       { path: 'tag/:slug', element: <TagPage /> },
       { path: 'author/:id', element: <AuthorPage /> },
       { path: 'rank', element: <RankPage /> },
+      { path: 'shelf', element: <ShelfPage /> },
+      { path: 'login', element: <LoginPage /> },
+      { path: 'account', element: <AccountPage /> },
       { path: 'about', element: <AboutPage /> },
       { path: '*', element: <NotFoundPage /> }
     ]
@@ -145,6 +153,7 @@ const router = createBrowserRouter([
       { path: 'jobs', element: <JobsPage /> },
       { path: 'ai-audit', element: <AiAuditPage /> },
       { path: 'settings', element: <SettingsPage /> },
+      { path: 'users', element: <AdminUsersPage /> },
       { path: 'help', element: <HelpPage /> },
       { path: 'audit', element: <AuditPage /> }
     ]

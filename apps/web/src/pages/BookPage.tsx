@@ -1,18 +1,25 @@
-import { useEffect, useRef, useState } from 'react';
+import { useEffect, useMemo, useRef, useState } from 'react';
 import { Link, useNavigate, useParams } from 'react-router-dom';
 import { keepPreviousData, useQuery } from '@tanstack/react-query';
 import {
+  ArrowDownUp,
   ArrowLeft,
   BookOpen,
   CalendarDays,
   Download,
+  Heart,
   ListTree,
   Search
 } from 'lucide-react';
-import type { BookDetail, ChapterListPayload } from '@inkseek/shared';
+import type { AuthorDetail, BookDetail, CategoryItem, ChapterListPayload, SearchResult } from '@inkseek/shared';
 import { formatDate, formatNumber, formatWordCount } from '@inkseek/shared';
 import { api } from '../lib/api';
+import { useAuthStatus } from '../hooks/useAuth';
+import { pushShelfEntryIfAuthenticated } from '../lib/bookshelf';
 import { useReaderStore } from '../stores/reader';
+import { BookGrid } from '../components/books/BookGrid';
+import { toast } from '../stores/toast';
+import { cn } from '../lib/cn';
 import { Badge } from '../components/ui/Badge';
 import { Button } from '../components/ui/Button';
 import { Pagination } from '../components/ui/Pagination';
@@ -24,7 +31,12 @@ const CHAPTER_PAGE_SIZE = 100;
 export function BookPage() {
   const { id = '' } = useParams();
   const navigate = useNavigate();
+  const auth = useAuthStatus();
+  const isAuthenticated = Boolean(auth.data?.authenticated);
   const progress = useReaderStore(state => state.progress[id]);
+  const shelfEntry = useReaderStore(state => state.shelf[id]);
+  const toggleFavorite = useReaderStore(state => state.toggleFavorite);
+  const [chapterReverse, setChapterReverse] = useState(false);
   const [chapterFilter, setChapterFilter] = useState('');
   const [chapterKeyword, setChapterKeyword] = useState('');
   const [chapterPage, setChapterPage] = useState(1);
@@ -91,7 +103,42 @@ export function BookPage() {
     );
 
   const startChapter = progress !== undefined && progress < data.chapterCount ? progress : 0;
-  const chapters = chaptersQuery.data?.chapters || [];
+  const chapters = useMemo(() => {
+    const list = chaptersQuery.data?.chapters || [];
+    return chapterReverse ? [...list].reverse() : list;
+  }, [chaptersQuery.data?.chapters, chapterReverse]);
+  const isFavorite = Boolean(shelfEntry?.isFavorite);
+
+  const authorBooksQuery = useQuery({
+    queryKey: ['author', data.authorId],
+    queryFn: () => api<AuthorDetail>(`/api/authors/${data.authorId}`),
+    enabled: Boolean(data.authorId),
+    staleTime: 300_000
+  });
+
+  const categoriesQuery = useQuery({
+    queryKey: ['categories'],
+    queryFn: () => api<CategoryItem[]>('/api/categories'),
+    staleTime: 300_000
+  });
+
+  const relatedCategorySlug = useMemo(() => {
+    if (!data?.categoryId || !categoriesQuery.data) return '';
+    return categoriesQuery.data.find(item => item.id === data.categoryId)?.slug || '';
+  }, [categoriesQuery.data, data?.categoryId]);
+  const categoryBooksQuery = useQuery({
+    queryKey: ['related-books', relatedCategorySlug],
+    queryFn: () =>
+      api<SearchResult>(`/api/search?category=${encodeURIComponent(relatedCategorySlug)}&pageSize=6&sort=popular`),
+    enabled: Boolean(relatedCategorySlug),
+    staleTime: 300_000
+  });
+
+  const relatedBooks = useMemo(() => {
+    const fromAuthor = authorBooksQuery.data?.books.filter(book => book.id !== data.id) || [];
+    if (fromAuthor.length) return fromAuthor.slice(0, 6);
+    return (categoryBooksQuery.data?.items || []).filter(book => book.id !== data.id).slice(0, 6);
+  }, [authorBooksQuery.data?.books, categoryBooksQuery.data?.items, data.id]);
 
   function goToChapterPage(next: number) {
     setChapterPage(next);
@@ -140,6 +187,27 @@ export function BookPage() {
                 暂无可读章节
               </Button>
             )}
+            <Button
+              variant="ghost"
+              className={cn(
+                'w-full',
+                isFavorite && 'border-vermilion/30 bg-vermilion/10 text-vermilion'
+              )}
+              onClick={() => {
+                const updated = toggleFavorite({
+                  bookId: data.id,
+                  title: data.title,
+                  authorName: data.authorName,
+                  coverUrl: data.coverUrl,
+                  chapterCount: data.chapterCount
+                });
+                pushShelfEntryIfAuthenticated(updated, isAuthenticated);
+                toast.success(updated.isFavorite ? '已加入书架' : '已移出书架');
+              }}
+            >
+              <Heart className={cn('h-4 w-4', isFavorite && 'fill-current')} />
+              {isFavorite ? '已在书架' : '加入书架'}
+            </Button>
             {data.downloadEnabled ? (
               <a href={`/api/books/${data.id}/download`} className="btn-ghost w-full">
                 <Download className="h-4 w-4" />
@@ -225,6 +293,14 @@ export function BookPage() {
                 <span className="text-xs text-ink-300">
                   {chapterKeyword ? `匹配 ${chaptersQuery.data?.total ?? 0} 章` : `共 ${data.chapterCount} 章`}
                 </span>
+                <button
+                  type="button"
+                  onClick={() => setChapterReverse(value => !value)}
+                  className="inline-flex items-center gap-1 rounded-full border border-ink-900/10 bg-white/60 px-2.5 py-1 text-xs text-ink-500 hover:border-ink-900/25 hover:text-ink-900"
+                >
+                  <ArrowDownUp className="h-3 w-3" />
+                  {chapterReverse ? '倒序' : '正序'}
+                </button>
               </div>
             </div>
 
@@ -260,6 +336,17 @@ export function BookPage() {
               </p>
             )}
           </section>
+
+          {relatedBooks.length ? (
+            <section className="mt-12">
+              <h2 className="display mb-4 text-2xl font-bold text-ink-900">
+                {data.authorId && authorBooksQuery.data?.books.some(book => book.id !== data.id)
+                  ? '同作者作品'
+                  : '同类热门'}
+              </h2>
+              <BookGrid books={relatedBooks} className="lg:grid-cols-4" />
+            </section>
+          ) : null}
         </div>
       </div>
     </div>

@@ -81,6 +81,7 @@ const DEFAULTS = {
   ai_audit_batch_size: '100',
   search_mode: 'fts',
   open_api_enabled: 'true',
+  allow_registration: 'true',
   open_api_key: '',
   open_api_rate_limit: '120',
   alert_webhook_url: '',
@@ -259,6 +260,7 @@ export function SettingsPage() {
       ai_audit_batch_size: String(data.ai_audit_batch_size ?? DEFAULTS.ai_audit_batch_size),
       search_mode: String(data.search_mode || 'fts'),
       open_api_enabled: String(data.open_api_enabled || 'true'),
+      allow_registration: String(data.allow_registration || 'true'),
       open_api_key: String(data.open_api_key || ''),
       open_api_rate_limit: String(data.open_api_rate_limit ?? DEFAULTS.open_api_rate_limit),
       alert_webhook_url: String(data.alert_webhook_url || ''),
@@ -307,6 +309,7 @@ export function SettingsPage() {
         ai_audit_batch_size: Number(form.ai_audit_batch_size),
         search_mode: form.search_mode,
         open_api_enabled: form.open_api_enabled === 'true',
+        allow_registration: form.allow_registration === 'true',
         open_api_key: form.open_api_key,
         open_api_rate_limit: Number(form.open_api_rate_limit),
         alert_webhook_url: form.alert_webhook_url,
@@ -979,6 +982,12 @@ export function SettingsPage() {
                 hint="供 Atlas 等聚合项目读取书目"
                 checked={form.open_api_enabled === 'true'}
                 onChange={checked => setForm({ ...form, open_api_enabled: checked ? 'true' : 'false' })}
+              />
+              <SwitchRow
+                label="开放新用户注册"
+                hint="关闭后仅管理员可在后台「用户管理」中创建新账号"
+                checked={form.allow_registration === 'true'}
+                onChange={checked => setForm({ ...form, allow_registration: checked ? 'true' : 'false' })}
               />
               <Field label="API Key" hint="留空表示公开只读；填写后调用方需带 X-API-Key">
                 <Input value={form.open_api_key} onChange={event => setForm({ ...form, open_api_key: event.target.value })} />

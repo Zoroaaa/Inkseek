@@ -23,6 +23,49 @@ export const setupSchema = loginSchema.extend({
   token: z.string().min(1, '缺少初始化令牌')
 });
 
+export const registerSchema = z.object({
+  email: z.string().email('请输入正确的邮箱'),
+  password: z.string().min(6, '密码至少 6 位').max(128),
+  displayName: z.string().trim().min(1, '请输入昵称').max(40).optional()
+});
+
+export const updateProfileSchema = z.object({
+  displayName: z.string().trim().max(40).nullable().optional()
+});
+
+export const changePasswordSchema = z.object({
+  currentPassword: z.string().min(6).max(128),
+  newPassword: z.string().min(6, '新密码至少 6 位').max(128)
+});
+
+export const adminUserCreateSchema = z.object({
+  email: z.string().email('请输入正确的邮箱'),
+  password: z.string().min(6, '密码至少 6 位').max(128),
+  displayName: z.string().trim().max(40).nullable().optional(),
+  role: z.enum(['admin', 'user']).default('user'),
+  status: z.enum(['active', 'disabled']).default('active')
+});
+
+export const adminUserUpdateSchema = z.object({
+  displayName: z.string().trim().max(40).nullable().optional(),
+  role: z.enum(['admin', 'user']).optional(),
+  status: z.enum(['active', 'disabled']).optional(),
+  password: z.string().min(6, '密码至少 6 位').max(128).optional()
+});
+
+export const bookshelfItemSchema = z.object({
+  bookId: z.string().min(1).max(64),
+  isFavorite: z.boolean(),
+  lastChapter: z.number().int().min(0).nullable(),
+  scrollRatio: z.number().min(0).max(1).default(0),
+  lastReadAt: z.number().int().min(0).nullable(),
+  updatedAt: z.number().int().min(0)
+});
+
+export const bookshelfSyncSchema = z.object({
+  items: z.array(bookshelfItemSchema).max(500)
+});
+
 export const bookUpdateSchema = z.object({
   title: z.string().min(1).max(200).optional(),
   subtitle: z.string().max(200).nullable().optional(),
@@ -137,7 +180,8 @@ export const settingsSchema = z.object({
   open_api_key: z.string().max(120).optional(),
   open_api_rate_limit: z.number().int().min(0).max(10000).optional(),
   alert_webhook_url: z.string().max(300).optional(),
-  cors_origins: z.string().max(500).optional()
+  cors_origins: z.string().max(500).optional(),
+  allow_registration: z.boolean().optional()
 });
 
 export const searchQuerySchema = z.object({
@@ -167,3 +211,5 @@ export type BatchActionInput = z.infer<typeof batchActionSchema>;
 export type StorageSourceInput = z.infer<typeof storageSourceSchema>;
 export type SettingsInput = z.infer<typeof settingsSchema>;
 export type SearchQueryInput = z.infer<typeof searchQuerySchema>;
+export type RegisterInput = z.infer<typeof registerSchema>;
+export type BookshelfSyncInput = z.infer<typeof bookshelfSyncSchema>;

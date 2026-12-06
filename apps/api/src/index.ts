@@ -3,6 +3,7 @@ import type { AppEnv, Env, JobMessage } from './types';
 import { errorHandler, notFoundHandler } from './middleware/error';
 import { csrfMiddleware, securityHeaders } from './middleware/security';
 import { authRoutes } from './routes/auth';
+import { userRoutes } from './routes/user';
 import { adminRoutes } from './routes/admin';
 import { publicRoutes } from './routes/public';
 import { openRoutes } from './routes/open';
@@ -23,6 +24,7 @@ app.use('*', securityHeaders);
 app.use('*', csrfMiddleware);
 
 app.route('/api/auth', authRoutes);
+app.route('/api/user', userRoutes);
 app.route('/api/admin', adminRoutes);
 app.route('/api/open/v1', openRoutes);
 app.route('/api', publicRoutes);

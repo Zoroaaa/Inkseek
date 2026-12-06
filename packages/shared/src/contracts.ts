@@ -15,7 +15,7 @@ export type BookStatus =
 
 export type SerialStatus = 'completed' | 'ongoing' | 'unknown';
 
-/** AI 生成标签的固定范围；可信源返回的标签不受此限制。 */
+/** 全站统一标签范围；AI、可信源与手动编辑写入的标签均不得超出此范围。 */
 export const AI_TAG_VOCABULARY = [
   '豪门', '孤儿', '盗贼', '特工', '黑客', '明星', '特种兵', '杀手', '老师', '学生',
   '胖子', '宠物', '蜀山', '魔王附体', 'LOL', '废材流', '护短', '卡片', '手游', '法师',
@@ -27,7 +27,71 @@ export const AI_TAG_VOCABULARY = [
   '凡人流', '热血', '重生', '穿越'
 ] as const;
 
-/** 解析设置里的 AI 标签清单；留空或非法时回落到内置清单。 */
+/** 常见外部来源标签到内置标准标签的同义词映射。 */
+export const TAG_SYNONYM_MAP: Record<string, string> = {
+  无敌流: '无敌文',
+  无敌: '无敌文',
+  争霸: '争霸流',
+  王朝争霸: '争霸流',
+  种田: '种田文',
+  系统: '系统流',
+  学院: '学院流',
+  洪荒: '洪荒流',
+  练功: '练功流',
+  升级流: '练功流',
+  召唤: '召唤流',
+  随身: '随身流',
+  软饭: '软饭流',
+  凡人: '凡人流',
+  无限: '无限流',
+  异兽: '异兽流',
+  技术: '技术流',
+  废材: '废材流',
+  废柴: '废材流',
+  废柴流: '废材流',
+  搞笑: '爆笑',
+  幽默: '轻松',
+  日常: '轻松',
+  穿书: '穿越',
+  快穿: '穿越',
+  时空穿梭: '穿越',
+  校园: '学生',
+  电竞: 'LOL',
+  电子竞技: 'LOL',
+  虚拟网游: 'LOL',
+  网游: 'LOL',
+  游戏异界: '手游',
+  游戏: '手游',
+  魔法: '法师',
+  剑与魔法: '法师',
+  神医: '医生',
+  军旅: '特种兵',
+  军事: '铁血',
+  战争: '铁血',
+  娱乐: '明星',
+  娱乐圈: '明星',
+  经商: '赚钱',
+  商业: '赚钱',
+  经营: '赚钱',
+  言情: '感情',
+  爱情: '感情',
+  现代言情: '感情',
+  古代言情: '感情',
+  都市言情: '感情',
+  言情小说: '感情',
+  灵异: '鬼怪',
+  恐怖: '鬼怪',
+  末世: '丧尸',
+  末世危机: '丧尸',
+  位面穿梭: '位面',
+  诸天无限: '无限流',
+  杀伐果断: '冷酷'
+};
+
+export const OTHER_CATEGORY_SLUG = 'qita';
+export const UNCATEGORIZED_CATEGORY_SLUG = 'weifenlei';
+
+/** 解析设置里的标签清单；留空或非法时回落到内置清单。 */
 export function parseTagVocabulary(value?: string | null): string[] {
   const list = (value || '')
     .split(/[,，]/)
@@ -35,6 +99,25 @@ export function parseTagVocabulary(value?: string | null): string[] {
     .filter(Boolean);
   const unique = [...new Set(list)];
   return unique.length ? unique : [...AI_TAG_VOCABULARY];
+}
+
+/** 将任意标签列表规范化并严格限定在允许的标签清单内。 */
+export function normalizeTagsToVocabulary(values: string[], vocabulary?: string[]): string[] {
+  const allowed = vocabulary && vocabulary.length ? vocabulary : [...AI_TAG_VOCABULARY];
+  const allowedSet = new Set(allowed);
+  const result: string[] = [];
+  const seen = new Set<string>();
+  for (const raw of values) {
+    const cleaned = raw.replace(/[\[\]【】]/g, '').replace(/\s+/g, ' ').trim();
+    if (!cleaned) continue;
+    const mapped = allowedSet.has(cleaned) ? cleaned : TAG_SYNONYM_MAP[cleaned];
+    if (mapped && allowedSet.has(mapped) && !seen.has(mapped)) {
+      seen.add(mapped);
+      result.push(mapped);
+    }
+    if (result.length >= 10) break;
+  }
+  return result;
 }
 
 /**
@@ -224,4 +307,31 @@ export interface OpenNovelItem {
   detailUrl: string;
   siteUrl: string;
   downloadUrl?: string;
+}
+
+export type UserRole = 'admin' | 'user';
+export type UserStatus = 'active' | 'disabled';
+
+export interface UserSummary {
+  id: string;
+  email: string;
+  displayName: string | null;
+  role: UserRole;
+  status: UserStatus;
+  lastLoginAt: number | null;
+  createdAt: number;
+  updatedAt: number;
+}
+
+export interface BookshelfSyncItem {
+  bookId: string;
+  isFavorite: boolean;
+  lastChapter: number | null;
+  scrollRatio: number;
+  lastReadAt: number | null;
+  updatedAt: number;
+}
+
+export interface BookshelfBookItem extends BookshelfSyncItem {
+  book?: BookSummary;
 }

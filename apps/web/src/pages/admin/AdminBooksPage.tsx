@@ -2,7 +2,7 @@ import { useEffect, useMemo, useState } from 'react';
 import { Link, useSearchParams } from 'react-router-dom';
 import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query';
 import { Eye, EyeOff, Pencil, RefreshCw, Search, Trash2 } from 'lucide-react';
-import type { BookSummary, BookStatus } from '@inkseek/shared';
+import type { BookSummary, BookStatus, CategoryItem } from '@inkseek/shared';
 import { api, postJson, deleteRequest } from '../../lib/api';
 import { AdminPageHeader, AdminPanel } from '../../components/admin/AdminPage';
 import { Button } from '../../components/ui/Button';
@@ -49,6 +49,7 @@ export function AdminBooksPage() {
   const q = params.get('q') || '';
   const status = params.get('status') || '';
   const format = params.get('format') || '';
+  const category = params.get('category') || '';
   const page = Math.max(1, Number(params.get('page') || 1));
   const [keyword, setKeyword] = useState(q);
   const [selected, setSelected] = useState<Set<string>>(new Set());
@@ -56,8 +57,14 @@ export function AdminBooksPage() {
 
   useEffect(() => setKeyword(q), [q]);
 
+  const categories = useQuery({
+    queryKey: ['admin', 'categories'],
+    queryFn: () => api<CategoryItem[]>('/api/admin/categories'),
+    staleTime: 300_000
+  });
+
   const books = useQuery({
-    queryKey: ['admin', 'books', q, status, format, page],
+    queryKey: ['admin', 'books', q, status, format, category, page],
     queryFn: () =>
       api<AdminBooksResponse>(
         `/api/admin/books?${new URLSearchParams({
@@ -65,7 +72,8 @@ export function AdminBooksPage() {
           page: String(page),
           pageSize: String(PAGE_SIZE),
           ...(status ? { status } : {}),
-          ...(format ? { format } : {})
+          ...(format ? { format } : {}),
+          ...(category ? { category } : {})
         }).toString()}`
       )
   });
@@ -135,9 +143,14 @@ export function AdminBooksPage() {
         title="书籍管理"
         description="查看全部书目，按状态筛选，批量发布、隐藏、重新补全或删除。"
         actions={
-          <Button variant="ghost" size="sm" onClick={() => update('status', 'pending_review')}>
-            只看待审核
-          </Button>
+          <div className="flex flex-wrap gap-2">
+            <Button variant="ghost" size="sm" onClick={() => update('category', '__uncategorized__')}>
+              只看未分类
+            </Button>
+            <Button variant="ghost" size="sm" onClick={() => update('status', 'pending_review')}>
+              只看待审核
+            </Button>
+          </div>
         }
       />
 
@@ -168,6 +181,15 @@ export function AdminBooksPage() {
             <option value="txt">TXT</option>
             <option value="epub">EPUB</option>
             <option value="other">其他</option>
+          </select>
+          <select className="input input-sm w-36" value={category} onChange={event => update('category', event.target.value)}>
+            <option value="">全部分类</option>
+            <option value="__uncategorized__">未分类（含无分类）</option>
+            {categories.data?.map(item => (
+              <option key={item.id} value={item.slug}>
+                {item.name}（{item.bookCount}）
+              </option>
+            ))}
           </select>
           {selected.size ? (
             <div className="ml-auto flex flex-wrap items-center gap-1.5 rounded-full bg-ink-900 px-2 py-1 text-paper">

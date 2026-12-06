@@ -2,6 +2,8 @@ import { Hono, type Context } from 'hono';
 import {
   AppError,
   adminBookQuerySchema,
+  adminUserCreateSchema,
+  adminUserUpdateSchema,
   batchActionSchema,
   bookUpdateSchema,
   categorySchema,
@@ -36,6 +38,8 @@ import {
   listCategories,
   listTags,
   mergeTags,
+  getAllowedTagVocabulary,
+  normalizeLibraryTags,
   reorderCategories,
   updateCategory,
   updateTag
@@ -68,6 +72,19 @@ import {
   testStorageSource
 } from '../services/storage-service';
 import { toBookDetail } from '../services/book-service';
+import { readChapter, readManifest } from '../pipelines/derived';
+import { hashPassword } from '../lib/password';
+import { uuid } from '../lib/ids';
+import {
+  countActiveAdmins,
+  createUser,
+  deleteUserRow,
+  deleteUserSessions,
+  findUserByEmail,
+  findUserById,
+  listUsersPaged,
+  updateUserAdmin
+} from '../repositories/users';
 import { enqueueIndex, enqueueOrganize, enqueueOrganizeBook, enqueueParse, enqueueScan, enqueueStorageCleanup } from '../services/jobs';
 import { buildStorageOverview } from '../services/storage-organize-service';
 import {
@@ -158,6 +175,44 @@ adminRoutes.get('/books/:id', async c => {
   const book = await getBookRow(c.env.DB, id);
   if (!book) throw new AppError('NOT_FOUND');
   return ok(c, await toBookDetail(c.env, book, { admin: true }));
+});
+
+adminRoutes.get('/books/:id/chapters', async c => {
+  const id = c.req.param('id');
+  if (!id) throw new AppError('BAD_REQUEST');
+  const book = await getBookRow(c.env.DB, id);
+  if (!book) throw new AppError('NOT_FOUND');
+  const page = parseIntParam(c.req.query('page'), 1, 1, 1_000_000);
+  const pageSize = parseIntParam(c.req.query('pageSize'), 100, 1, 200);
+  const keyword = (c.req.query('q') || '').trim().slice(0, 50);
+  const manifest = await readManifest(c.env, id);
+  const allChapters = manifest?.chapters || [];
+  const matched = keyword
+    ? allChapters.filter(chapter => chapter.title.toLowerCase().includes(keyword.toLowerCase()))
+    : allChapters;
+  const start = (page - 1) * pageSize;
+  return ok(c, {
+    chapters: matched.slice(start, start + pageSize).map(chapter => ({
+      index: chapter.index,
+      title: chapter.title,
+      chars: chapter.chars
+    })),
+    total: matched.length,
+    chapterCount: allChapters.length,
+    page,
+    pageSize
+  });
+});
+
+adminRoutes.get('/books/:id/chapters/:index', async c => {
+  const id = c.req.param('id');
+  const index = Number(c.req.param('index'));
+  if (!id || !Number.isInteger(index) || index < 0) throw new AppError('BAD_REQUEST');
+  const book = await getBookRow(c.env.DB, id);
+  if (!book) throw new AppError('NOT_FOUND');
+  const chapter = await readChapter(c.env, id, index);
+  if (!chapter) throw new AppError('NOT_FOUND', '章节不存在');
+  return ok(c, chapter);
 });
 
 adminRoutes.patch('/books/:id', async c => {
@@ -545,15 +600,31 @@ adminRoutes.get('/tags', async c => ok(c, await listTags(c.env.DB, 500, false)))
 
 adminRoutes.post('/tags', async c => {
   const input = await parseJsonBody(c, tagSchema);
+  const allowed = await getAllowedTagVocabulary(c.env.DB);
+  if (!allowed.includes(input.name.trim())) {
+    throw new AppError('VALIDATION_ERROR', '标签必须在系统配置的内置标签范围内（可在设置中调整标签清单）');
+  }
   const tag = await createTag(c.env.DB, input);
   await logAudit(c.env.DB, { actorId: actor(c), action: 'tag.create', targetType: 'tag', targetId: tag.id });
   return ok(c, tag, 201);
+});
+
+adminRoutes.post('/tags/normalize', async c => {
+  const result = await normalizeLibraryTags(c.env.DB);
+  await logAudit(c.env.DB, { actorId: actor(c), action: 'tag.normalize', detail: result });
+  return ok(c, result);
 });
 
 adminRoutes.patch('/tags/:id', async c => {
   const id = c.req.param('id');
   if (!id) throw new AppError('BAD_REQUEST');
   const input = await parseJsonBody(c, tagSchema.partial());
+  if (input.name !== undefined) {
+    const allowed = await getAllowedTagVocabulary(c.env.DB);
+    if (!allowed.includes(input.name.trim())) {
+      throw new AppError('VALIDATION_ERROR', '标签必须在系统配置的内置标签范围内（可在设置中调整标签清单）');
+    }
+  }
   await updateTag(c.env.DB, id, input);
   await logAudit(c.env.DB, { actorId: actor(c), action: 'tag.update', targetType: 'tag', targetId: id });
   return ok(c, { updated: true });
@@ -894,6 +965,9 @@ adminRoutes.put('/settings', async c => {
   if (input.organize_by_category !== undefined) {
     patch.organize_by_category = input.organize_by_category ? 'true' : 'false';
   }
+  if (input.allow_registration !== undefined) {
+    patch.allow_registration = input.allow_registration ? 'true' : 'false';
+  }
   if (input.ai_external_api_key !== undefined) {
     if (!input.ai_external_api_key) {
       patch.ai_external_api_key = '';
@@ -912,6 +986,109 @@ adminRoutes.get('/audit', async c => {
   const pageSize = parseIntParam(c.req.query('pageSize'), 20, 1, 100);
   const { rows, total } = await listAudit(c.env.DB, { page, pageSize });
   return ok(c, { items: rows, total, page, pageSize });
+});
+
+adminRoutes.get('/users', async c => {
+  const q = (c.req.query('q') || '').trim();
+  const role = (c.req.query('role') || '').trim();
+  const status = (c.req.query('status') || '').trim();
+  const page = parseIntParam(c.req.query('page'), 1, 1, 10000);
+  const pageSize = parseIntParam(c.req.query('pageSize'), 20, 1, 100);
+  const { rows, total } = await listUsersPaged(c.env.DB, { q, role, status, page, pageSize });
+  return ok(c, {
+    items: rows.map(row => ({
+      id: row.id,
+      email: row.email,
+      displayName: row.display_name,
+      role: row.role,
+      status: row.status,
+      lastLoginAt: row.last_login_at,
+      createdAt: row.created_at,
+      updatedAt: row.updated_at
+    })),
+    total,
+    page,
+    pageSize,
+    hasMore: page * pageSize < total
+  });
+});
+
+adminRoutes.post('/users', async c => {
+  const input = await parseJsonBody(c, adminUserCreateSchema);
+  const existing = await findUserByEmail(c.env.DB, input.email);
+  if (existing) throw new AppError('CONFLICT', '该邮箱已存在');
+  const now = Date.now();
+  const id = uuid();
+  await createUser(c.env.DB, {
+    id,
+    email: input.email,
+    displayName: input.displayName || input.email.split('@')[0] || null,
+    passwordHash: await hashPassword(input.password),
+    role: input.role,
+    status: input.status,
+    timestamp: now
+  });
+  await logAudit(c.env.DB, {
+    actorId: actor(c),
+    action: 'user.create',
+    targetType: 'user',
+    targetId: id,
+    detail: { email: input.email, role: input.role }
+  });
+  return ok(c, { id }, 201);
+});
+
+adminRoutes.patch('/users/:id', async c => {
+  const id = c.req.param('id');
+  if (!id) throw new AppError('BAD_REQUEST');
+  const input = await parseJsonBody(c, adminUserUpdateSchema);
+  const target = await findUserById(c.env.DB, id);
+  if (!target) throw new AppError('NOT_FOUND');
+
+  const currentActor = actor(c);
+  if (id === currentActor && (input.role === 'user' || input.status === 'disabled')) {
+    throw new AppError('BAD_REQUEST', '不能降级或禁用当前登录的管理员账号');
+  }
+  const willLoseAdmin =
+    target.role === 'admin' &&
+    target.status === 'active' &&
+    ((input.role !== undefined && input.role !== 'admin') ||
+      (input.status !== undefined && input.status !== 'active'));
+  if (willLoseAdmin && (await countActiveAdmins(c.env.DB)) <= 1) {
+    throw new AppError('BAD_REQUEST', '至少需要保留一个启用状态的管理员账号');
+  }
+
+  await updateUserAdmin(c.env.DB, id, {
+    displayName: input.displayName,
+    role: input.role,
+    status: input.status,
+    passwordHash: input.password ? await hashPassword(input.password) : undefined
+  });
+  if (input.status === 'disabled' || input.password) {
+    await deleteUserSessions(c.env.DB, id);
+  }
+  await logAudit(c.env.DB, {
+    actorId: currentActor,
+    action: 'user.update',
+    targetType: 'user',
+    targetId: id,
+    detail: { role: input.role, status: input.status, passwordReset: Boolean(input.password) }
+  });
+  return ok(c, { updated: true });
+});
+
+adminRoutes.delete('/users/:id', async c => {
+  const id = c.req.param('id');
+  if (!id) throw new AppError('BAD_REQUEST');
+  if (id === actor(c)) throw new AppError('BAD_REQUEST', '不能删除当前登录的管理员账号');
+  const target = await findUserById(c.env.DB, id);
+  if (!target) throw new AppError('NOT_FOUND');
+  if (target.role === 'admin' && target.status === 'active' && (await countActiveAdmins(c.env.DB)) <= 1) {
+    throw new AppError('BAD_REQUEST', '至少需要保留一个启用状态的管理员账号');
+  }
+  await deleteUserRow(c.env.DB, id);
+  await logAudit(c.env.DB, { actorId: actor(c), action: 'user.delete', targetType: 'user', targetId: id });
+  return ok(c, { deleted: true });
 });
 
 adminRoutes.post('/search/rebuild', async c => {

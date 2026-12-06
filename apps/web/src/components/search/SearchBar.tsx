@@ -1,7 +1,8 @@
 import { useEffect, useRef, useState } from 'react';
 import { useNavigate } from 'react-router-dom';
-import { Search, X } from 'lucide-react';
+import { History, Search, Trash2, X } from 'lucide-react';
 import { api } from '../../lib/api';
+import { useReaderStore } from '../../stores/reader';
 import { cn } from '../../lib/cn';
 
 interface Suggestion {
@@ -26,6 +27,10 @@ export function SearchBar({
   const [suggestions, setSuggestions] = useState<Suggestion[]>([]);
   const [open, setOpen] = useState(false);
   const requestId = useRef(0);
+  const searchHistory = useReaderStore(state => state.searchHistory);
+  const addSearchHistory = useReaderStore(state => state.addSearchHistory);
+  const removeSearchHistory = useReaderStore(state => state.removeSearchHistory);
+  const clearSearchHistory = useReaderStore(state => state.clearSearchHistory);
 
   useEffect(() => setValue(defaultValue), [defaultValue]);
 
@@ -50,17 +55,22 @@ export function SearchBar({
     return () => clearTimeout(timer);
   }, [value]);
 
-  function submit() {
-    const keyword = value.trim();
+  function submit(override?: string) {
+    const keyword = (override ?? value).trim();
     setOpen(false);
+    if (keyword) addSearchHistory(keyword);
     navigate(keyword ? `/search?q=${encodeURIComponent(keyword)}` : '/search');
   }
 
   function choose(item: Suggestion) {
     setOpen(false);
     setValue(item.text);
+    addSearchHistory(item.text);
     navigate(item.type === 'book' ? `/book/${item.slug}` : `/author/${item.slug}`);
   }
+
+  const showHistory = open && !value.trim() && searchHistory.length > 0;
+  const showSuggestions = open && Boolean(value.trim()) && suggestions.length > 0;
 
   return (
     <div className={cn('relative w-full', className)}>
@@ -75,7 +85,8 @@ export function SearchBar({
           value={value}
           autoFocus={autoFocus}
           onChange={event => setValue(event.target.value)}
-          onFocus={() => suggestions.length && setOpen(true)}
+          onFocus={() => setOpen(true)}
+          onBlur={() => setTimeout(() => setOpen(false), 150)}
           onKeyDown={event => {
             if (event.key === 'Enter') submit();
             if (event.key === 'Escape') setOpen(false);
@@ -102,14 +113,14 @@ export function SearchBar({
         ) : null}
         <button
           type="button"
-          onClick={submit}
+          onClick={() => submit()}
           className={cn('btn-primary shrink-0', size === 'lg' ? 'px-6 py-3' : 'btn-sm px-4')}
         >
           搜索
         </button>
       </div>
 
-      {open && suggestions.length > 0 ? (
+      {showSuggestions ? (
         <div className="absolute inset-x-0 top-[calc(100%+8px)] z-50 overflow-hidden rounded-2xl border border-ink-900/10 bg-paper shadow-lift">
           {suggestions.map(item => (
             <button
@@ -125,6 +136,53 @@ export function SearchBar({
               </span>
             </button>
           ))}
+        </div>
+      ) : null}
+
+      {showHistory ? (
+        <div className="absolute inset-x-0 top-[calc(100%+8px)] z-50 overflow-hidden rounded-2xl border border-ink-900/10 bg-paper p-3 shadow-lift">
+          <div className="mb-2 flex items-center justify-between px-1 text-[11px] text-ink-300">
+            <span className="flex items-center gap-1">
+              <History className="h-3 w-3" /> 最近搜索
+            </span>
+            <button
+              type="button"
+              onMouseDown={event => event.preventDefault()}
+              onClick={clearSearchHistory}
+              className="flex items-center gap-1 hover:text-ink-700"
+            >
+              <Trash2 className="h-3 w-3" /> 清空
+            </button>
+          </div>
+          <div className="flex flex-wrap gap-1.5">
+            {searchHistory.map(item => (
+              <span
+                key={item}
+                className="inline-flex items-center gap-1 rounded-full border border-ink-900/10 bg-white/60 pl-3 pr-1.5 py-1 text-xs text-ink-700"
+              >
+                <button
+                  type="button"
+                  onMouseDown={event => event.preventDefault()}
+                  onClick={() => {
+                    setValue(item);
+                    submit(item);
+                  }}
+                  className="hover:text-vermilion"
+                >
+                  {item}
+                </button>
+                <button
+                  type="button"
+                  onMouseDown={event => event.preventDefault()}
+                  onClick={() => removeSearchHistory(item)}
+                  className="rounded-full p-0.5 text-ink-300 hover:text-ink-700"
+                  aria-label={`删除历史 ${item}`}
+                >
+                  <X className="h-3 w-3" />
+                </button>
+              </span>
+            ))}
+          </div>
         </div>
       ) : null}
     </div>

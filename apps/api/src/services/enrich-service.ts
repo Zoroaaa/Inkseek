@@ -13,7 +13,7 @@ import { runMetadataProviders, parseProviderSetting, type ProviderRun } from '..
 import { downloadCoverToR2, uploadGeneratedCover } from '../providers/covers';
 import { sampleText, stripFootnotes } from '../lib/text';
 import { detectEdition } from '../lib/edition';
-import { normalizeTitleKey, collapseCjkSpaces } from '@inkseek/shared';
+import { normalizeTitleKey, collapseCjkSpaces, normalizeTagsToVocabulary, parseTagVocabulary, UNCATEGORIZED_CATEGORY_SLUG } from '@inkseek/shared';
 import { indexBook } from './index-service';
 import { organizeBookStorage } from './storage-organize-service';
 
@@ -87,7 +87,8 @@ const CATEGORY_ALIASES: Record<string, string[]> = {
   诸天无限: ['诸天', '无限流', '位面', '快穿'],
   悬疑灵异: ['悬疑', '推理', '灵异', '恐怖', '惊悚', '探案', '盗墓', '鬼怪'],
   轻小说: ['轻小说', '同人', '二次元'],
-  短篇: ['短篇', '故事集', '短篇集']
+  短篇: ['短篇', '故事集', '短篇集'],
+  其他: ['其他', '综合', '杂谈']
 };
 
 function matchCategory(
@@ -132,7 +133,8 @@ export async function processEnrichJob(
   await updateBookRow(env.DB, book.id, { status: 'enriching', updated_at: Date.now() });
   const settings = await getSettings(env.DB);
   const categories = await listCategories(env.DB, false);
-  const categoryNames = categories.map(category => category.name);
+  const categoryNames = categories.map(category => category.name).filter(name => name !== '未分类');
+  const tagVocabulary = parseTagVocabulary(settings.ai_tag_vocabulary);
   const locks = rowLocks(book);
   const tagsLocked = locks.includes('tags');
   const coverLocked = locks.includes('cover');
@@ -308,7 +310,7 @@ export async function processEnrichJob(
     }
     // 可信源标签直接覆盖旧标签；AI 标签不再与可信源标签合并
     if (!tagsLocked && best.tags.length) {
-      tags = sanitizeTags(best.tags);
+      tags = normalizeTagsToVocabulary(sanitizeTags(best.tags), tagVocabulary);
     }
     if (!locks.includes('first_published_at') && best.firstPublishedAt) firstPublishedAt = best.firstPublishedAt;
     if (!locks.includes('completed_at') && best.completedAt) completedAt = best.completedAt;
@@ -414,7 +416,9 @@ export async function processEnrichJob(
   const finalAuthor = locks.includes('author') ? authorName : collapseCjkSpaces(authorName);
   let category = categoryLocked && book.category_id
     ? categories.find(item => item.id === book.category_id) || null
-    : matchCategory(categories, categoryName);
+    : matchCategory(categories, categoryName) ||
+      categories.find(item => item.slug === UNCATEGORIZED_CATEGORY_SLUG) ||
+      null;
   let authorId = book.author_id;
   if (finalAuthor) {
     const author = await ensureAuthor(env.DB, finalAuthor);
@@ -474,8 +478,8 @@ export async function processEnrichJob(
 
   await updateBookRow(env.DB, book.id, updates);
   if (!tagsLocked) {
-    tags = sanitizeTags(tags);
-    await setBookTagsByName(env.DB, book.id, tags);
+    tags = normalizeTagsToVocabulary(sanitizeTags(tags), tagVocabulary);
+    await setBookTagsByName(env.DB, book.id, tags, tagVocabulary);
   }
 
   // 分类确定后把原文从 inbox/originals 移到 library/{分类}/{bookId}

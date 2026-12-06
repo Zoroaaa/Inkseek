@@ -1,7 +1,7 @@
 import { Hono, type Context } from 'hono';
 import { getCookie } from 'hono/cookie';
 import { AppError } from '@inkseek/shared';
-import { loginSchema, setupSchema } from '@inkseek/shared';
+import { changePasswordSchema, loginSchema, registerSchema, setupSchema, updateProfileSchema } from '@inkseek/shared';
 import type { AppEnv } from '../types';
 import { parseJsonBody } from '../lib/validation';
 import { ok } from '../lib/response';
@@ -15,10 +15,16 @@ import {
   createSession,
   createUser,
   deleteSessionByTokenHash,
+  deleteUserSessions,
   findSessionUser,
   findUserByEmail,
-  recordLoginAttempt
+  findUserById,
+  recordLoginAttempt,
+  updateUserLastLogin,
+  updateUserPassword,
+  updateUserProfile
 } from '../repositories/users';
+import { getSettings, settingBool } from '../repositories/settings';
 import { logAudit } from '../repositories/audit';
 
 export const authRoutes = new Hono<AppEnv>();
@@ -33,15 +39,26 @@ async function currentUser(c: Context<AppEnv>) {
   if (!token) return null;
   const session = await findSessionUser(c.env.DB, await sha256Hex(token));
   if (!session) return null;
-  return { id: session.user_id, email: session.email, role: session.role };
+  return {
+    id: session.user_id,
+    email: session.email,
+    role: session.role,
+    displayName: session.display_name,
+    sessionId: session.session_id
+  };
 }
 
 authRoutes.get('/status', async c => {
-  const [users, user] = await Promise.all([countUsers(c.env.DB), currentUser(c)]);
+  const [users, user, settings] = await Promise.all([
+    countUsers(c.env.DB),
+    currentUser(c),
+    getSettings(c.env.DB)
+  ]);
   return ok(c, {
     setupRequired: users === 0,
+    allowRegistration: settingBool(settings, 'allow_registration', true),
     authenticated: Boolean(user),
-    user
+    user: user ? { id: user.id, email: user.email, role: user.role, displayName: user.displayName } : null
   });
 });
 
@@ -91,23 +108,77 @@ authRoutes.post('/login', async c => {
   if (failures >= 10) throw new AppError('RATE_LIMITED', '登录失败次数过多，请 15 分钟后再试');
 
   const user = await findUserByEmail(c.env.DB, input.email);
+  if (user && user.status === 'disabled') {
+    throw new AppError('FORBIDDEN', '账号已被禁用，请联系管理员');
+  }
   const valid = user ? await verifyPassword(input.password, user.password_hash) : false;
   await recordLoginAttempt(c.env.DB, { ip, email: input.email, success: valid, timestamp: now });
   if (!user || !valid) throw new AppError('UNAUTHORIZED', '邮箱或密码错误');
 
   const token = randomToken(32);
-  await createSession(c.env.DB, {
-    id: uuid(),
-    userId: user.id,
-    tokenHash: await sha256Hex(token),
-    expiresAt: now + SESSION_TTL_MS,
-    ip,
-    userAgent: c.req.header('user-agent') || null,
-    timestamp: now
-  });
+  await Promise.all([
+    createSession(c.env.DB, {
+      id: uuid(),
+      userId: user.id,
+      tokenHash: await sha256Hex(token),
+      expiresAt: now + SESSION_TTL_MS,
+      ip,
+      userAgent: c.req.header('user-agent') || null,
+      timestamp: now
+    }),
+    updateUserLastLogin(c.env.DB, user.id, now)
+  ]);
   setSessionCookie(c, token);
   await logAudit(c.env.DB, { actorId: user.id, action: 'auth.login', targetType: 'user', targetId: user.id, ip });
-  return ok(c, { token, user: { id: user.id, email: user.email, role: user.role } });
+  return ok(c, {
+    token,
+    user: { id: user.id, email: user.email, role: user.role, displayName: user.display_name }
+  });
+});
+
+authRoutes.post('/register', async c => {
+  const settings = await getSettings(c.env.DB);
+  if (!settingBool(settings, 'allow_registration', true)) {
+    throw new AppError('FORBIDDEN', '站点暂未开放新用户注册');
+  }
+  const input = await parseJsonBody(c, registerSchema);
+  const ip = clientIp(c);
+  const now = Date.now();
+  const failures = await countRecentFailures(c.env.DB, ip, now - 15 * 60 * 1000);
+  if (failures >= 10) throw new AppError('RATE_LIMITED', '操作过于频繁，请稍后再试');
+
+  const existing = await findUserByEmail(c.env.DB, input.email);
+  if (existing) throw new AppError('CONFLICT', '该邮箱已被注册');
+
+  const userId = uuid();
+  const email = input.email.toLowerCase();
+  const displayName = input.displayName?.trim() || email.split('@')[0] || '读者';
+  await createUser(c.env.DB, {
+    id: userId,
+    email,
+    displayName,
+    passwordHash: await hashPassword(input.password),
+    role: 'user',
+    status: 'active',
+    timestamp: now
+  });
+
+  const token = randomToken(32);
+  await Promise.all([
+    createSession(c.env.DB, {
+      id: uuid(),
+      userId,
+      tokenHash: await sha256Hex(token),
+      expiresAt: now + SESSION_TTL_MS,
+      ip,
+      userAgent: c.req.header('user-agent') || null,
+      timestamp: now
+    }),
+    updateUserLastLogin(c.env.DB, userId, now)
+  ]);
+  setSessionCookie(c, token);
+  await logAudit(c.env.DB, { actorId: userId, action: 'auth.register', targetType: 'user', targetId: userId, ip });
+  return ok(c, { token, user: { id: userId, email, role: 'user', displayName } }, 201);
 });
 
 authRoutes.post('/logout', async c => {
@@ -120,4 +191,32 @@ authRoutes.post('/logout', async c => {
 
 authRoutes.get('/me', authMiddleware, async c => {
   return ok(c, { user: c.get('user') });
+});
+
+authRoutes.patch('/profile', authMiddleware, async c => {
+  const current = c.get('user')!;
+  const input = await parseJsonBody(c, updateProfileSchema);
+  const displayName = input.displayName === undefined ? current.displayName || null : input.displayName?.trim() || null;
+  await updateUserProfile(c.env.DB, current.id, displayName);
+  return ok(c, { user: { ...current, displayName } });
+});
+
+authRoutes.post('/password', authMiddleware, async c => {
+  const current = c.get('user')!;
+  const input = await parseJsonBody(c, changePasswordSchema);
+  const user = await findUserById(c.env.DB, current.id);
+  if (!user) throw new AppError('NOT_FOUND');
+  const valid = await verifyPassword(input.currentPassword, user.password_hash);
+  if (!valid) throw new AppError('UNAUTHORIZED', '当前密码不正确');
+  await updateUserPassword(c.env.DB, current.id, await hashPassword(input.newPassword));
+  await deleteUserSessions(c.env.DB, current.id);
+  clearSessionCookie(c);
+  await logAudit(c.env.DB, {
+    actorId: current.id,
+    action: 'auth.password_change',
+    targetType: 'user',
+    targetId: current.id,
+    ip: clientIp(c)
+  });
+  return ok(c, { updated: true });
 });

@@ -1,3 +1,4 @@
+import { normalizeTagsToVocabulary, parseTagVocabulary, TAG_SYNONYM_MAP } from '@inkseek/shared';
 import { uuid, shortId } from '../lib/ids';
 
 export interface CategoryRow {
@@ -150,8 +151,19 @@ export async function ensureTag(db: D1Database, name: string, kind = 'tag'): Pro
   return db.prepare('SELECT * FROM tags WHERE id = ?').bind(id).first<TagRow>();
 }
 
-export async function setBookTagsByName(db: D1Database, bookId: string, names: string[]): Promise<void> {
-  const uniqueNames = [...new Set(names.map(name => name.trim()).filter(Boolean))].slice(0, 12);
+export async function getAllowedTagVocabulary(db: D1Database): Promise<string[]> {
+  const row = await db.prepare("SELECT value FROM settings WHERE key = 'ai_tag_vocabulary'").first<{ value: string }>();
+  return parseTagVocabulary(row?.value);
+}
+
+export async function setBookTagsByName(
+  db: D1Database,
+  bookId: string,
+  names: string[],
+  vocabulary?: string[]
+): Promise<void> {
+  const allowed = vocabulary && vocabulary.length ? vocabulary : await getAllowedTagVocabulary(db);
+  const uniqueNames = normalizeTagsToVocabulary(names, allowed);
   const tags: TagRow[] = [];
   for (const name of uniqueNames) {
     const tag = await ensureTag(db, name);
@@ -162,6 +174,47 @@ export async function setBookTagsByName(db: D1Database, bookId: string, names: s
     statements.push(db.prepare('INSERT OR IGNORE INTO book_tags (book_id, tag_id) VALUES (?, ?)').bind(bookId, tag.id));
   }
   await db.batch(statements);
+}
+
+/** 将全库已有标签统一映射到内置/配置标签范围内，并清理范围外孤立标签。 */
+export async function normalizeLibraryTags(
+  db: D1Database
+): Promise<{ ensured: number; mapped: number; removed: number }> {
+  const allowed = await getAllowedTagVocabulary(db);
+  const allowedSet = new Set(allowed);
+  let ensured = 0;
+  for (const name of allowed) {
+    const existed = await db.prepare('SELECT id FROM tags WHERE name = ? LIMIT 1').bind(name).first<{ id: string }>();
+    if (!existed) {
+      await ensureTag(db, name);
+      ensured += 1;
+    }
+  }
+
+  const allTags = (await db.prepare('SELECT id, name FROM tags').all<{ id: string; name: string }>()).results;
+  let mapped = 0;
+  let removed = 0;
+
+  for (const tag of allTags) {
+    if (allowedSet.has(tag.name)) continue;
+    const targetName = TAG_SYNONYM_MAP[tag.name];
+    if (targetName && allowedSet.has(targetName)) {
+      const target = await ensureTag(db, targetName);
+      if (target && target.id !== tag.id) {
+        await db
+          .prepare('INSERT OR IGNORE INTO book_tags (book_id, tag_id) SELECT book_id, ? FROM book_tags WHERE tag_id = ?')
+          .bind(target.id, tag.id)
+          .run();
+        mapped += 1;
+      }
+    } else {
+      removed += 1;
+    }
+    await db.prepare('DELETE FROM book_tags WHERE tag_id = ?').bind(tag.id).run();
+    await db.prepare('DELETE FROM tags WHERE id = ?').bind(tag.id).run();
+  }
+
+  return { ensured, mapped, removed };
 }
 
 export async function createTag(db: D1Database, input: { name: string; slug: string; kind?: string }): Promise<TagRow> {

@@ -1,15 +1,20 @@
 import { Link, NavLink } from 'react-router-dom';
-import { Search, ShieldCheck } from 'lucide-react';
+import { BookMarked, Search, ShieldCheck, User } from 'lucide-react';
+import { useAuthStatus } from '../../hooks/useAuth';
 import { cn } from '../../lib/cn';
 
 const NAV = [
   { to: '/', label: '首页', end: true },
   { to: '/search', label: '搜索' },
   { to: '/rank', label: '榜单' },
+  { to: '/shelf', label: '书架' },
   { to: '/about', label: '关于' }
 ];
 
 export function SiteHeader() {
+  const auth = useAuthStatus();
+  const user = auth.data?.user;
+
   return (
     <header className="sticky top-0 z-40 border-b border-ink-900/[0.07] bg-paper/85 backdrop-blur-md">
       <div className="container-page flex h-16 items-center justify-between gap-6">
@@ -51,13 +56,43 @@ export function SiteHeader() {
             <span className="hidden sm:inline">找一本书</span>
           </Link>
           <Link
-            to="/admin"
-            className="btn-icon"
-            title="后台管理"
-            aria-label="后台管理"
+            to="/shelf"
+            className="btn-icon md:hidden"
+            title="我的书架"
+            aria-label="我的书架"
           >
-            <ShieldCheck className="h-4 w-4" />
+            <BookMarked className="h-4 w-4" />
           </Link>
+          {user ? (
+            <Link
+              to="/account"
+              className="flex h-9 items-center gap-1.5 rounded-full border border-ink-900/15 bg-white/60 px-3 text-xs font-medium text-ink-700 transition hover:border-ink-900/30 hover:bg-white"
+              title="个人中心"
+            >
+              <User className="h-3.5 w-3.5 text-vermilion" />
+              <span className="hidden max-w-[96px] truncate sm:inline">
+                {user.displayName || user.email.split('@')[0]}
+              </span>
+            </Link>
+          ) : (
+            <Link
+              to="/login"
+              className="flex h-9 items-center gap-1.5 rounded-full border border-ink-900/15 bg-white/60 px-3 text-xs font-medium text-ink-700 transition hover:border-ink-900/30 hover:bg-white"
+            >
+              <User className="h-3.5 w-3.5" />
+              <span className="hidden sm:inline">登录</span>
+            </Link>
+          )}
+          {(!user || user.role === 'admin') && (
+            <Link
+              to="/admin"
+              className="btn-icon"
+              title="后台管理"
+              aria-label="后台管理"
+            >
+              <ShieldCheck className="h-4 w-4" />
+            </Link>
+          )}
         </div>
       </div>
 

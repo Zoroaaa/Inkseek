@@ -321,8 +321,12 @@ export async function listAdminBooks(
     bindings.push(input.format);
   }
   if (input.category) {
-    where.push('c.slug = ?');
-    bindings.push(input.category);
+    if (input.category === '__uncategorized__' || input.category === 'weifenlei') {
+      where.push("(b.category_id IS NULL OR c.slug = 'weifenlei')");
+    } else {
+      where.push('c.slug = ?');
+      bindings.push(input.category);
+    }
   }
   if (input.q) {
     const like = `%${escapeLike(input.q)}%`;

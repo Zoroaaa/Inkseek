@@ -17,7 +17,7 @@ import {
   Unlock
 } from 'lucide-react';
 import { formatDate, formatFileSize } from '@inkseek/shared';
-import type { BookDetail, CategoryItem } from '@inkseek/shared';
+import type { BookDetail, CategoryItem, ChapterListPayload } from '@inkseek/shared';
 import { api, patchJson, postJson, deleteRequest, uploadFile } from '../../lib/api';
 import { AdminPageHeader, AdminPanel } from '../../components/admin/AdminPage';
 import { Button } from '../../components/ui/Button';
@@ -96,6 +96,8 @@ export function AdminBookEditPage() {
   const [mergeOpen, setMergeOpen] = useState(false);
   const [mergeKeyword, setMergeKeyword] = useState('');
   const [mergeTargetId, setMergeTargetId] = useState('');
+  const [previewOpen, setPreviewOpen] = useState(false);
+  const [previewIndex, setPreviewIndex] = useState(0);
   const [form, setForm] = useState({
     title: '',
     authorName: '',
@@ -126,6 +128,21 @@ export function AdminBookEditPage() {
         `/api/admin/books?q=${encodeURIComponent(mergeKeyword.trim())}&pageSize=8`
       ),
     enabled: mergeOpen && mergeKeyword.trim().length > 0
+  });
+
+  const previewChapters = useQuery({
+    queryKey: ['admin', 'book-chapters', id],
+    queryFn: () => api<ChapterListPayload>(`/api/admin/books/${id}/chapters?page=1&pageSize=100`),
+    enabled: previewOpen && Boolean(id)
+  });
+
+  const previewContent = useQuery({
+    queryKey: ['admin', 'book-chapter', id, previewIndex],
+    queryFn: () =>
+      api<{ title: string; content: string; prev: number | null; next: number | null }>(
+        `/api/admin/books/${id}/chapters/${previewIndex}`
+      ),
+    enabled: previewOpen && Boolean(id) && previewIndex >= 0
   });
 
   const merge = useMutation({
@@ -250,6 +267,18 @@ export function AdminBookEditPage() {
             <Link to="/admin/books" className="btn-ghost btn-sm">
               <ArrowLeft className="h-3.5 w-3.5" /> 返回列表
             </Link>
+            {data.chapterCount > 0 ? (
+              <Button
+                variant="ghost"
+                size="sm"
+                onClick={() => {
+                  setPreviewIndex(0);
+                  setPreviewOpen(true);
+                }}
+              >
+                <BookOpen className="h-3.5 w-3.5" /> 预览章节
+              </Button>
+            ) : null}
             {data.status === 'published' ? (
               <Button variant="ghost" size="sm" onClick={() => action.mutate('hide')}>
                 <EyeOff className="h-3.5 w-3.5" /> 下架
@@ -601,6 +630,48 @@ export function AdminBookEditPage() {
           {mergeKeyword.trim() && !mergeSearch.isLoading && !mergeSearch.data?.items.length ? (
             <p className="py-6 text-center text-xs text-ink-300">没有找到目标书籍。</p>
           ) : null}
+        </div>
+      </Modal>
+
+      <Modal
+        open={previewOpen}
+        onOpenChange={setPreviewOpen}
+        title={`章节预览：${data.title}`}
+        description="用于后台快速核查解析断章或编码乱码（仅展示前 100 章目录）"
+        wide
+      >
+        <div className="grid gap-4 md:grid-cols-[220px_1fr]">
+          <div className="max-h-96 space-y-1 overflow-y-auto rounded-xl border border-ink-900/10 bg-white/40 p-2">
+            {previewChapters.isLoading ? <p className="py-4 text-center text-xs text-ink-300">载入目录中…</p> : null}
+            {previewChapters.data?.chapters.map(ch => (
+              <button
+                key={ch.index}
+                type="button"
+                onClick={() => setPreviewIndex(ch.index)}
+                className={cn(
+                  'w-full truncate rounded-lg px-2.5 py-1.5 text-left text-xs transition',
+                  previewIndex === ch.index ? 'bg-ink-900 text-paper' : 'text-ink-700 hover:bg-white/70'
+                )}
+              >
+                {ch.title}
+              </button>
+            ))}
+          </div>
+          <div className="max-h-96 overflow-y-auto rounded-xl border border-ink-900/10 bg-white/60 p-4">
+            {previewContent.isLoading ? (
+              <p className="py-8 text-center text-xs text-ink-300">正在载入章节正文…</p>
+            ) : previewContent.data ? (
+              <>
+                <h4 className="display text-base font-bold text-ink-900">{previewContent.data.title}</h4>
+                <div className="mt-3 whitespace-pre-wrap text-xs leading-6 text-ink-700">
+                  {previewContent.data.content.slice(0, 8000)}
+                  {previewContent.data.content.length > 8000 ? '\n\n……（后台预览仅展示前 8000 字）' : ''}
+                </div>
+              </>
+            ) : (
+              <p className="py-8 text-center text-xs text-ink-300">暂无章节内容</p>
+            )}
+          </div>
         </div>
       </Modal>
     </div>

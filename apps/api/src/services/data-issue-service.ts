@@ -210,6 +210,28 @@ async function scanStuckBooks(
  * 问题规则注册表。新增规则时只需在这里加一项，前端标签页会自动出现。
  * scan 返回当前规则命中的书籍，按 page/pageSize 自行分页。
  */
+async function scanUncategorized(env: Env, page: number, pageSize: number): Promise<ScanResult> {
+  const where =
+    "b.merged_into IS NULL AND b.status != 'archived' AND (b.category_id IS NULL OR c.slug = 'weifenlei')";
+  const count = await env.DB.prepare(
+    `SELECT COUNT(*) AS count FROM books b LEFT JOIN categories c ON c.id = b.category_id WHERE ${where}`
+  ).first<{ count: number }>();
+  const rows = await env.DB.prepare(
+    `SELECT b.id, b.title, a.name AS author_name, b.cover_key, b.status, b.updated_at
+     FROM books b
+     LEFT JOIN authors a ON a.id = b.author_id
+     LEFT JOIN categories c ON c.id = b.category_id
+     WHERE ${where}
+     ORDER BY b.updated_at DESC LIMIT ? OFFSET ?`
+  )
+    .bind(pageSize, (page - 1) * pageSize)
+    .all<IssueBookRow>();
+  return {
+    items: rows.results.map(row => toItem(row, 'uncategorized', '尚未归类（无分类或标记为未分类）')),
+    total: count?.count ?? 0
+  };
+}
+
 const RULES: DataIssueRule[] = [
   {
     id: 'baike_cover',
@@ -269,6 +291,14 @@ const RULES: DataIssueRule[] = [
     action: 're-parse',
     scan: (env, page, pageSize) =>
       scanStuckBooks(env, 'imported', 'book_stuck_imported', '解析任务可能已中断', page, pageSize)
+  },
+  {
+    id: 'uncategorized',
+    label: '未分类书籍',
+    description: '尚未分配到具体分类（无分类或处于「未分类」）的书籍，可筛选或重跑补全。',
+    severity: 'warning',
+    action: 're-enrich',
+    scan: scanUncategorized
   }
 ];
 

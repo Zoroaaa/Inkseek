@@ -17,8 +17,12 @@ function buildFilters(params: SearchParams): { where: string; bindings: Array<st
   const where: string[] = ["b.status = 'published'", 'b.merged_into IS NULL'];
   const bindings: Array<string | number> = [];
   if (params.category) {
-    where.push('c.slug = ?');
-    bindings.push(params.category);
+    if (params.category === '__uncategorized__' || params.category === 'weifenlei') {
+      where.push("(b.category_id IS NULL OR c.slug = 'weifenlei')");
+    } else {
+      where.push('c.slug = ?');
+      bindings.push(params.category);
+    }
   }
   if (params.tag) {
     where.push(

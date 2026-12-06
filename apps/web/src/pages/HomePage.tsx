@@ -1,8 +1,10 @@
+import { useMemo } from 'react';
 import { useQuery } from '@tanstack/react-query';
 import { Link } from 'react-router-dom';
-import { ArrowRight, Sparkles } from 'lucide-react';
-import type { HomePayload } from '@inkseek/shared';
+import { ArrowRight, BookOpen, Sparkles } from 'lucide-react';
+import type { HomePayload, TagItem } from '@inkseek/shared';
 import { api } from '../lib/api';
+import { useReaderStore } from '../stores/reader';
 import { SearchBar } from '../components/search/SearchBar';
 import { BookGrid } from '../components/books/BookGrid';
 import { SectionHeader } from '../components/layout/SectionHeader';
@@ -67,6 +69,22 @@ export function HomePage() {
     staleTime: 60_000
   });
 
+  const tagsQuery = useQuery({
+    queryKey: ['tags'],
+    queryFn: () => api<TagItem[]>('/api/tags'),
+    staleTime: 300_000
+  });
+
+  const shelf = useReaderStore(state => state.shelf);
+  const recentReads = useMemo(
+    () =>
+      Object.values(shelf)
+        .filter(item => item.lastChapter !== null && item.lastReadAt !== null)
+        .sort((a, b) => (b.lastReadAt ?? 0) - (a.lastReadAt ?? 0))
+        .slice(0, 3),
+    [shelf]
+  );
+
   return (
     <div>
       <section className="relative overflow-hidden border-b border-ink-900/[0.07]">
@@ -121,6 +139,44 @@ export function HomePage() {
         </div>
       ) : null}
 
+      {recentReads.length ? (
+        <section className="container-page mt-10">
+          <div className="mb-3 flex items-center justify-between">
+            <p className="text-xs font-semibold uppercase tracking-[0.2em] text-ink-300">继续阅读</p>
+            <Link to="/shelf" className="text-xs text-vermilion hover:underline">
+              查看我的书架 →
+            </Link>
+          </div>
+          <div className="grid gap-3 sm:grid-cols-3">
+            {recentReads.map(item => (
+              <Link
+                key={item.bookId}
+                to={`/read/${item.bookId}/${item.lastChapter ?? 0}`}
+                className="card flex items-center gap-3 p-3 transition hover:border-ink-900/25"
+              >
+                <img
+                  src={item.coverUrl || FALLBACK}
+                  alt={item.title || '封面'}
+                  className="h-14 w-10 shrink-0 rounded border border-ink-900/10 object-cover"
+                  onError={event => {
+                    if (!event.currentTarget.src.endsWith(FALLBACK)) event.currentTarget.src = FALLBACK;
+                  }}
+                />
+                <div className="min-w-0 flex-1">
+                  <p className="display line-clamp-1 text-sm font-bold text-ink-900">
+                    {item.title || `书籍 ${item.bookId}`}
+                  </p>
+                  <p className="mt-0.5 line-clamp-1 text-xs text-ink-400">
+                    {item.chapterTitle || `第 ${(item.lastChapter ?? 0) + 1} 章`}
+                  </p>
+                </div>
+                <BookOpen className="h-4 w-4 shrink-0 text-vermilion" />
+              </Link>
+            ))}
+          </div>
+        </section>
+      ) : null}
+
       {data ? (
         <>
           {data.categories.length ? (
@@ -150,6 +206,32 @@ export function HomePage() {
             />
             <BookGrid books={data.latest} />
           </section>
+
+          {tagsQuery.data?.filter(tag => tag.bookCount > 0).length ? (
+            <section className="container-page mt-14">
+              <SectionHeader
+                eyebrow="Tags"
+                title="热门标签"
+                description="从内置标准标签中按题材特征快速筛选。"
+                action={{ label: '去搜索页筛选', to: '/search' }}
+              />
+              <div className="flex flex-wrap gap-2">
+                {tagsQuery.data
+                  .filter(tag => tag.bookCount > 0)
+                  .slice(0, 24)
+                  .map(tag => (
+                    <Link
+                      key={tag.id}
+                      to={`/search?tag=${encodeURIComponent(tag.slug)}`}
+                      className="inline-flex items-center gap-1.5 rounded-full border border-ink-900/10 bg-white/50 px-3.5 py-1.5 text-xs text-ink-700 transition hover:border-vermilion/40 hover:bg-white hover:text-vermilion"
+                    >
+                      <span>{tag.name}</span>
+                      <span className="text-[10px] text-ink-300">{tag.bookCount}</span>
+                    </Link>
+                  ))}
+              </div>
+            </section>
+          ) : null}
 
           <section className="container-page mt-16">
             <SectionHeader

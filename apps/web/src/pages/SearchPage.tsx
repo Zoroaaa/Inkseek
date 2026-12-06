@@ -2,7 +2,7 @@ import { useMemo } from 'react';
 import { keepPreviousData, useQuery } from '@tanstack/react-query';
 import { useSearchParams } from 'react-router-dom';
 import { SlidersHorizontal } from 'lucide-react';
-import type { CategoryItem, SearchResult } from '@inkseek/shared';
+import type { CategoryItem, SearchResult, TagItem } from '@inkseek/shared';
 import { api } from '../lib/api';
 import { SearchBar } from '../components/search/SearchBar';
 import { BookListItem } from '../components/books/BookCard';
@@ -15,11 +15,12 @@ export function SearchPage() {
   const q = params.get('q') || '';
   const page = Math.max(1, Number(params.get('page') || 1));
   const category = params.get('category') || '';
+  const tag = params.get('tag') || '';
   const status = params.get('status') || '';
   const sort = params.get('sort') || 'relevance';
 
   const search = useQuery({
-    queryKey: ['search', q, page, category, status, sort],
+    queryKey: ['search', q, page, category, tag, status, sort],
     queryFn: () =>
       api<SearchResult>(
         `/api/search?${new URLSearchParams({
@@ -28,10 +29,17 @@ export function SearchPage() {
           pageSize: '20',
           sort,
           ...(category ? { category } : {}),
+          ...(tag ? { tag } : {}),
           ...(status ? { status } : {})
         }).toString()}`
       ),
     placeholderData: keepPreviousData
+  });
+
+  const tags = useQuery({
+    queryKey: ['tags'],
+    queryFn: () => api<TagItem[]>('/api/tags'),
+    staleTime: 300_000
   });
 
   const categories = useQuery({
@@ -43,6 +51,11 @@ export function SearchPage() {
   const activeCategory = useMemo(
     () => categories.data?.find(item => item.slug === category),
     [categories.data, category]
+  );
+
+  const activeTag = useMemo(
+    () => tags.data?.find(item => item.slug === tag),
+    [tags.data, tag]
   );
 
   function update(key: string, value: string) {
@@ -67,6 +80,8 @@ export function SearchPage() {
               </>
             ) : activeCategory ? (
               `${activeCategory.name}分类`
+            ) : activeTag ? (
+              `标签：${activeTag.name}`
             ) : (
               '全部书籍'
             )}
@@ -91,6 +106,16 @@ export function SearchPage() {
               ))}
             </select>
 
+            <label className="label">标签</label>
+            <select className="input input-sm mb-3" value={tag} onChange={event => update('tag', event.target.value)}>
+              <option value="">全部标签</option>
+              {tags.data?.filter(item => item.bookCount > 0).map(item => (
+                <option key={item.id} value={item.slug}>
+                  {item.name}（{item.bookCount}）
+                </option>
+              ))}
+            </select>
+
             <label className="label">连载状态</label>
             <select className="input input-sm mb-3" value={status} onChange={event => update('status', event.target.value)}>
               <option value="">全部</option>
@@ -106,7 +131,7 @@ export function SearchPage() {
               <option value="words">字数最多</option>
             </select>
 
-            {(category || status || sort !== 'relevance') && (
+            {(category || tag || status || sort !== 'relevance') && (
               <button
                 type="button"
                 onClick={() => setParams(q ? { q } : {})}

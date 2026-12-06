@@ -1,6 +1,6 @@
 import { useState } from 'react';
 import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query';
-import { GripVertical, Pencil, Plus, Trash2 } from 'lucide-react';
+import { GripVertical, Pencil, Plus, Sparkles, Trash2 } from 'lucide-react';
 import { api, patchJson, postJson, deleteRequest } from '../../lib/api';
 import { AdminPageHeader, AdminPanel } from '../../components/admin/AdminPage';
 import { Button } from '../../components/ui/Button';
@@ -133,6 +133,15 @@ export function TaxonomyPage() {
     onError: error => toast.error(error instanceof Error ? error.message : '合并失败')
   });
 
+  const normalizeTags = useMutation({
+    mutationFn: () => postJson<{ ensured: number; mapped: number; removed: number }>('/api/admin/tags/normalize'),
+    onSuccess: async result => {
+      toast.success(`标签已统一：补齐 ${result.ensured} 个，映射 ${result.mapped} 个，清理 ${result.removed} 个`);
+      await refresh();
+    },
+    onError: error => toast.error(error instanceof Error ? error.message : '规范化失败')
+  });
+
   function openCreateCategory() {
     setCategoryForm({ name: '', slug: '', description: '' });
     setCategoryModal({ open: true });
@@ -230,8 +239,15 @@ export function TaxonomyPage() {
 
         <AdminPanel
           title="标签"
-          description="AI 会自动生成；也可以手动整理与合并"
-          actions={<Button size="sm" onClick={openCreateTag}><Plus className="h-3.5 w-3.5" /> 新建</Button>}
+          description="全站标签严格限定在内置/配置标签范围内（可在设置中维护清单）"
+          actions={
+            <div className="flex flex-wrap gap-2">
+              <Button size="sm" variant="ghost" loading={normalizeTags.isPending} onClick={() => normalizeTags.mutate()}>
+                <Sparkles className="h-3.5 w-3.5" /> 统一规范化
+              </Button>
+              <Button size="sm" onClick={openCreateTag}><Plus className="h-3.5 w-3.5" /> 新建</Button>
+            </div>
+          }
         >
           {tags.isLoading ? <LoadingBlock /> : null}
           <div className="max-h-[420px] space-y-1 overflow-y-auto pr-1">
