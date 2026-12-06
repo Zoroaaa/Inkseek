@@ -107,7 +107,7 @@ integrations/atlas/  Atlas 聚合搜索接入资料
 - 默认提示词统一定义在 `packages/shared/src/contracts.ts`，后台设置直接展示并可覆盖；API 在设置为空时回落到同一份默认值。不要在前后端各维护一份副本。
 - 文件名一定包含书名，基础信息识别的 `title` 以文件名中的书名为准。作者、分类、标签等信息可以来自文件名或正文开头，但**只在明确写出时才采用**；没有明确写出时必须留空，禁止让 AI 猜测、推断或编造，否则会跳过主角名识别并产生错误作者。
 - 书名疑似含拼音缩写、拆字混写或括号注记时（`isSuspiciousTitle`，只识别中文与**小写**拉丁字母混排、空格分隔单字母和括号注记；`斗罗大陆II绝世唐门` 这类官方卷册标记不判定为异常），允许 AI 结合作者与正文输出 `searchTitles` 规范检索词及 `searchTitleConfidence`。可信源校验通过后可用可信源书名回填；可信源完全搜不到且 `searchTitleConfidence ≥ 0.9` 时，才允许直接采用 AI 推断书名，原书名保留为别名。可信源检索按 `buildTitleSearchVariants` 依次尝试去注记、去卷册后缀与罗马数字转阿拉伯数字后的书名变体。
-- AI 输出统一要求严格 JSON：外部接口默认携带 `response_format: json_object`（不支持时自动退回），返回非 JSON 时自动切换 Workers AI/外部模型重试；禁止把「书名」「作者或空字符串」等示例占位符当作真实结果写入书籍。任务级模型覆盖以 `@cf/` 开头时视为 Workers AI 模型，否则视为外部模型，不能混用。
+- AI 输出统一要求严格 JSON：外部接口默认携带 `response_format: json_object`（不支持时自动退回），返回非 JSON 时自动切换 Workers AI/外部模型重试；禁止把「书名」「作者或空字符串」等示例占位符当作真实结果写入书籍。任务级模型覆盖以 `@cf/` 开头时视为 Workers AI 模型，否则视为外部模型，不能混用。Nemotron/Qwen 等推理模型请求会附带 `chat_template_kwargs.enable_thinking=false`（Nemotron Super 同时 `reasoning_effort=none`），避免 token 被 reasoning 耗尽；文件名与分类的默认 max tokens 分别为 6000 与 15000。
 - 只有在没有作者时才触发主角名识别；主角名仅用于百度百科词条旁证，不直接写入简介。
 - 可信源顺序固定为百度百科优先、失败回退起点；百科成功则不再请求起点。同一来源允许多次尝试书名变体，但必须逐次执行既有的作者/主角名校验。
 - 百科数据必须严格校验：书名相似度、小说类词条、作者一致性或缺作者时的主角名旁证。无法确认时宁可不采纳，错误数据比没有数据更严重。

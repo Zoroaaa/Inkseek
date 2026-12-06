@@ -61,8 +61,8 @@ const DEFAULTS = {
   ai_classify_provider: '',
   ai_classify_model: '',
   ai_temperature: '0.2',
-  ai_filename_max_tokens: '1200',
-  ai_classify_max_tokens: '3000',
+  ai_filename_max_tokens: '6000',
+  ai_classify_max_tokens: '15000',
   ai_filename_prompt: DEFAULT_FILENAME_PROMPT,
   ai_classify_prompt: DEFAULT_CLASSIFY_PROMPT,
   ai_opening_prompt: DEFAULT_OPENING_PROMPT,
@@ -676,7 +676,7 @@ export function SettingsPage() {
                   />
                 </Field>
               </div>
-              <Field label="max tokens" hint="默认 1200；文件名识别输出较短，不需要给太多">
+              <Field label="max tokens" hint="默认 6000；推理模型已关闭思考，token 主要留给 JSON 输出">
                 <Input
                   type="number"
                   min={200}
@@ -789,7 +789,7 @@ export function SettingsPage() {
                   />
                 </Field>
               </div>
-              <Field label="max tokens" hint="默认 3000；简介与标签输出更长">
+              <Field label="max tokens" hint="默认 15000；简介与标签输出更长，推理模型已关闭思考">
                 <Input
                   type="number"
                   min={500}

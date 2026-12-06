@@ -360,8 +360,11 @@ async function runExternalAi(
   const model = options.model || credentials.defaultModel;
   const temperature = options.temperature ?? 0.2;
   const jsonMode = Boolean(options.jsonMode);
+  // Nemotron/Qwen 默认开启思考，会把 token 全耗在 reasoning 上；JSON 任务直接关闭
+  const disableThinking = /nemotron|qwen/i.test(model);
+  type RequestMode = 'full' | 'json' | 'plain';
 
-  const call = async (url: string, tokens: number, useJsonMode = jsonMode) => {
+  const call = async (url: string, tokens: number, mode: RequestMode) => {
     const body: Record<string, unknown> = {
       model,
       messages,
@@ -370,7 +373,12 @@ async function runExternalAi(
       stream: false
     };
     // 强制 JSON 输出；不支持该参数的兼容接口会在 400 时自动退回普通模式
-    if (useJsonMode) body.response_format = { type: 'json_object' };
+    if (mode !== 'plain') body.response_format = { type: 'json_object' };
+    if (mode === 'full') {
+      body.chat_template_kwargs = { enable_thinking: false };
+      // Nemotron Super 还支持用 reasoning_effort=none 彻底关闭推理
+      if (/super/i.test(model)) body.reasoning_effort = 'none';
+    }
     const response = await withThrottle(env, url, AI_THROTTLE, () =>
       fetch(url, {
         method: 'POST',
@@ -386,18 +394,34 @@ async function runExternalAi(
     return (await response.json()) as ExternalChatPayload;
   };
 
+  const request = async (url: string, tokens: number) => {
+    const modes: RequestMode[] = [];
+    if (disableThinking) modes.push('full');
+    if (jsonMode) modes.push('json');
+    modes.push('plain');
+    let lastError: unknown;
+    for (const mode of modes) {
+      try {
+        return await call(url, tokens, mode);
+      } catch (error) {
+        const message = error instanceof Error ? error.message : '';
+        if (!/HTTP (400|422)/.test(message)) throw error;
+        lastError = error;
+      }
+    }
+    throw lastError;
+  };
+
   let payload: ExternalChatPayload;
   let url = `${baseUrl}/chat/completions`;
   try {
-    payload = await call(url, maxTokens);
+    payload = await request(url, maxTokens);
   } catch (error) {
     const message = error instanceof Error ? error.message : '';
     // 允许用户只填域名（不带 /v1）；401/403 等鉴权错误不重试，直接抛出
     if (/HTTP 404/.test(message)) {
       url = `${baseUrl}/v1/chat/completions`;
-      payload = await call(url, maxTokens);
-    } else if (jsonMode && /HTTP (400|422)/.test(message)) {
-      payload = await call(url, maxTokens, false);
+      payload = await request(url, maxTokens);
     } else {
       throw error;
     }
@@ -407,10 +431,10 @@ async function runExternalAi(
   const preview = readExternalContent(payload);
   // 推理模型可能把 token 全耗在 reasoning 上导致 content 为空，扩容重试一次
   if (!preview.trim() && finishReason === 'length' && maxTokens < 8192) {
-    payload = await call(url, Math.min(8192, maxTokens * 4));
+    payload = await request(url, Math.min(8192, maxTokens * 4));
   } else if (jsonMode && preview.trim() && !extractJson(preview) && finishReason === 'length' && maxTokens < 8192) {
     // JSON 被 token 上限截断时扩容重试，避免把半截 JSON 交给调用方
-    payload = await call(url, Math.min(8192, maxTokens * 2));
+    payload = await request(url, Math.min(8192, maxTokens * 2));
   }
 
   const content = extractExternalContent(payload);
@@ -563,7 +587,7 @@ export async function parseFilenameWithAi(
   const settings = await getSettings(env.DB);
   const allowedTags = parseTagVocabulary(settings.ai_tag_vocabulary);
   const systemPrompt = (settings.ai_filename_prompt || '').trim() || DEFAULT_FILENAME_PROMPT;
-  const maxTokens = settingTokens(settings, 'ai_filename_max_tokens', 1200, 200, 8000);
+  const maxTokens = settingTokens(settings, 'ai_filename_max_tokens', 6000, 200, 8000);
   const messages = [
     {
       role: 'system',
@@ -688,7 +712,7 @@ export async function classifyBookWithAi(
   const settings = await getSettings(env.DB);
   const allowedTags = parseTagVocabulary(settings.ai_tag_vocabulary);
   const systemPrompt = (settings.ai_classify_prompt || '').trim() || DEFAULT_CLASSIFY_PROMPT;
-  const maxTokens = settingTokens(settings, 'ai_classify_max_tokens', 3000, 500, 16000);
+  const maxTokens = settingTokens(settings, 'ai_classify_max_tokens', 15000, 500, 16000);
   const messages = [
     {
       role: 'system',
