@@ -42,6 +42,7 @@ interface IssueBookRow {
   cover_key: string | null;
   status: string;
   updated_at: number;
+  field_locks?: string | null;
   baike_result?: string | null;
 }
 
@@ -81,6 +82,36 @@ async function scanBaikeCovers(env: Env, page: number, pageSize: number): Promis
     .all<IssueBookRow>();
   return {
     items: rows.results.map(row => toItem(row, 'baike_cover', '当前封面是百度百科站点 logo')),
+    total: count?.count ?? 0
+  };
+}
+
+/** 没有真实封面：cover_key 为空，或只有补全阶段生成的 SVG 占位封面。 */
+async function scanMissingCovers(env: Env, page: number, pageSize: number): Promise<ScanResult> {
+  const where =
+    "b.merged_into IS NULL AND b.status != 'archived' AND (b.cover_key IS NULL OR b.cover_key = '' OR b.cover_source = 'generated' OR b.cover_key LIKE 'covers/%/generated.svg')";
+  const count = await env.DB.prepare(`SELECT COUNT(*) AS count FROM books b WHERE ${where}`).first<{
+    count: number;
+  }>();
+  const rows = await env.DB.prepare(
+    `SELECT b.id, b.title, a.name AS author_name, b.cover_key, b.status, b.updated_at, b.field_locks
+     FROM books b
+     LEFT JOIN authors a ON a.id = b.author_id
+     WHERE ${where}
+     ORDER BY b.updated_at DESC LIMIT ? OFFSET ?`
+  )
+    .bind(pageSize, (page - 1) * pageSize)
+    .all<IssueBookRow>();
+
+  return {
+    items: rows.results.map(row => {
+      const locks = safeJsonParse<string[]>(row.field_locks || '[]', []);
+      const base = row.cover_key ? '当前只有系统生成的占位封面' : '当前没有封面，使用默认占位图';
+      const detail = locks.includes('cover')
+        ? `${base}；封面字段已锁定，请先在书籍编辑页解锁封面再重跑`
+        : `${base}；重跑补全会重新抓取可信源封面`;
+      return toItem(row, 'missing_cover', detail);
+    }),
     total: count?.count ?? 0
   };
 }
@@ -186,6 +217,15 @@ const RULES: DataIssueRule[] = [
     severity: 'error',
     action: 're-enrich',
     scan: scanBaikeCovers
+  },
+  {
+    id: 'missing_cover',
+    label: '没有封面',
+    description:
+      '当前没有封面，或只有补全阶段生成的占位封面。批量重跑补全会重新抓取可信源封面；封面字段已锁定的书需要先解锁。',
+    severity: 'warning',
+    action: 're-enrich',
+    scan: scanMissingCovers
   },
   {
     id: 'baike_author_mismatch',
