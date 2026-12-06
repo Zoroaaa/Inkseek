@@ -94,25 +94,15 @@ export function BookPage() {
     setChapterKeyword('');
   }, [id]);
 
-  if (isLoading) return <div className="container-page py-16"><LoadingBlock label="正在翻开这本书" /></div>;
-  if (error || !data)
-    return (
-      <div className="container-page py-16">
-        <ErrorState message={(error as Error)?.message || '书籍不存在'} retry={() => refetch()} />
-      </div>
-    );
-
-  const startChapter = progress !== undefined && progress < data.chapterCount ? progress : 0;
   const chapters = useMemo(() => {
     const list = chaptersQuery.data?.chapters || [];
     return chapterReverse ? [...list].reverse() : list;
   }, [chaptersQuery.data?.chapters, chapterReverse]);
-  const isFavorite = Boolean(shelfEntry?.isFavorite);
 
   const authorBooksQuery = useQuery({
-    queryKey: ['author', data.authorId],
-    queryFn: () => api<AuthorDetail>(`/api/authors/${data.authorId}`),
-    enabled: Boolean(data.authorId),
+    queryKey: ['author', data?.authorId],
+    queryFn: () => api<AuthorDetail>(`/api/authors/${data!.authorId}`),
+    enabled: Boolean(data?.authorId),
     staleTime: 300_000
   });
 
@@ -126,6 +116,7 @@ export function BookPage() {
     if (!data?.categoryId || !categoriesQuery.data) return '';
     return categoriesQuery.data.find(item => item.id === data.categoryId)?.slug || '';
   }, [categoriesQuery.data, data?.categoryId]);
+
   const categoryBooksQuery = useQuery({
     queryKey: ['related-books', relatedCategorySlug],
     queryFn: () =>
@@ -135,10 +126,22 @@ export function BookPage() {
   });
 
   const relatedBooks = useMemo(() => {
+    if (!data) return [];
     const fromAuthor = authorBooksQuery.data?.books.filter(book => book.id !== data.id) || [];
     if (fromAuthor.length) return fromAuthor.slice(0, 6);
     return (categoryBooksQuery.data?.items || []).filter(book => book.id !== data.id).slice(0, 6);
-  }, [authorBooksQuery.data?.books, categoryBooksQuery.data?.items, data.id]);
+  }, [authorBooksQuery.data?.books, categoryBooksQuery.data?.items, data]);
+
+  if (isLoading) return <div className="container-page py-16"><LoadingBlock label="正在翻开这本书" /></div>;
+  if (error || !data)
+    return (
+      <div className="container-page py-16">
+        <ErrorState message={(error as Error)?.message || '书籍不存在'} retry={() => refetch()} />
+      </div>
+    );
+
+  const startChapter = progress !== undefined && progress < data.chapterCount ? progress : 0;
+  const isFavorite = Boolean(shelfEntry?.isFavorite);
 
   function goToChapterPage(next: number) {
     setChapterPage(next);
